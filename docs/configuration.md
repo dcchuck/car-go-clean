@@ -105,32 +105,39 @@ protect_command = ["~/.local/bin/disk-lease", "check"]
 ```
 
 The first element is the program and must be an absolute path after `~` and
-`$NAME` expansion; it runs directly, without a shell. Whenever car-go-clean
-samples process activity, it runs the command once per candidate project with
-the project path appended as the last argument:
+`$NAME` expansion (arguments are passed as written); it runs directly, without a
+shell. car-go-clean asks it only about projects every other gate left
+cleanable, with the project path appended as the last argument:
 
-- exit `0` claims the project: it is treated as active and skipped as
-  `active_process`;
-- exit `1` leaves the decision to the other gates;
-- any other exit code, a signal, a failure to start, or a timeout also claims
-  the project, so a broken command fails closed. These failures are recorded as
-  `protect_command` errors (counted by `car-go-clean health`) and printed as
-  warnings by `projects`, `status --refresh` and `run --dry-run`, so a broken
-  command is not mistaken for activity.
+- exit `0` claims the project: it is skipped as `active_process`;
+- exit `1` releases it;
+- any other exit code, a signal, a failure to start, or running longer than 10
+  seconds also claims the project, so a broken command fails closed. Each such
+  failure is recorded as a `protect_command` error (see `logs --errors-only`),
+  and `projects`, `status --refresh` and `run --dry-run` print a one-line
+  warning with the count.
 
-Up to 8 runs go at once, and every run in one sample shares a single 10-second
-deadline: a run still going then is killed with anything it started, and
-projects not yet checked count as timed out. A hung command therefore delays a
-sample by 10 seconds, not 10 seconds per project.
+**Exit `1` is the only answer that allows cleanup, and it is also the usual exit
+code of a crash** (an uncaught exception, a failing command under `set -e`). A
+wrapper script must exit with another code when it cannot answer.
 
-The command can only remove projects from cleanup, never add them. It runs
-during review and again immediately before Cargo. Process activity is sampled
-at most every 30 seconds, but the final pre-spawn check always runs
-`protect_command` fresh for that one project, so a claim made after review is
-never missed. `--include-active` and `--force` ignore claims as they ignore
-process activity, so with either flag the command is not run at all. It is not
-part of the policy hash, so changing it does not invalidate the current
-generation.
+`run` and the service ask immediately before running Cargo for each project, so
+a claim made at any time before then is honored; previews ask once for all
+candidates, up to 8 runs at a time. `--include-active` and `--force` ignore
+claims as they ignore process activity, so with either flag the command does
+not run. A timed-out run is killed together with anything it started. The
+setting is not part of the policy hash, so changing it does not invalidate the
+current generation.
+
+What the command can rely on:
+
+- the argument is the canonical project root, with symlinks resolved (on macOS
+  `/tmp/x` arrives as `/private/tmp/x`);
+- stdin, stdout and stderr are closed;
+- under the service it inherits the service's environment, whose `PATH` is
+  minimal, so use an absolute program path and absolute interpreters;
+- releases before this setting reject a config that contains it, so upgrade
+  and restart the service before adding it.
 
 ## Legacy key and migration
 
@@ -189,7 +196,8 @@ cannot transfer or clear an old failure.
 - `status --refresh`, `projects`, `projects --all`, `projects --risky`,
   `projects --active`, and `projects --json` expose the saved or refreshed
   review.
-- `logs --errors-only` shows scan, review, and clean diagnostics.
+- `logs --errors-only` shows scan, review, clean and `protect_command`
+  diagnostics.
 
 ## Cleanup authority and diagnostics
 
