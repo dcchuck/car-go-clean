@@ -207,6 +207,9 @@ scan_interval = "1d"
 - The v0.4 binary still accepts legacy `excludes` with a warning. Run
   `car-go-clean config migrate` before upgrading to v0.5, where the legacy key
   is removed.
+- `protect_command` lets another tool, such as an agent session's lease
+  registry, veto cleanup of projects it still needs; see [External protection
+  command](docs/configuration.md#external-protection-command).
 - Unknown keys, unset path variables, unterminated `${NAME` expressions, and
   an empty effective scope are configuration errors.
 - Git-reported linked worktrees are discovered conservatively. A discovery

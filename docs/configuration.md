@@ -25,7 +25,8 @@ clean_interval = "24h"
 scan_interval = "24h"
 target_quiet_period = "2h"
 log_level = "info"
-protect_command = []
+# Off when empty or absent; `config` omits it when off.
+# protect_command = ["~/.local/bin/disk-lease", "check"]
 ```
 
 - `scan_dirs` defaults to `[$HOME]`; `project_dirs` defaults to an empty list.
@@ -114,16 +115,21 @@ cleanable, with the project path appended as the last argument:
 - any other exit code, a signal, a failure to start, or running longer than 10
   seconds also claims the project, so a broken command fails closed. Each such
   failure is recorded as a `protect_command` error (see `logs --errors-only`),
-  and `projects`, `status --refresh` and `run --dry-run` print a one-line
-  warning with the count.
+  and the command that hit it prints a one-line warning with the count (the
+  service logs it as a warning).
 
 **Exit `1` is the only answer that allows cleanup, and it is also the usual exit
 code of a crash** (an uncaught exception, a failing command under `set -e`). A
 wrapper script must exit with another code when it cannot answer.
 
-`run` and the service ask immediately before running Cargo for each project, so
-a claim made at any time before then is honored; previews ask once for all
-candidates, up to 8 runs at a time. `--include-active` and `--force` ignore
+Every command that reviews or cleans (`projects`, `status --refresh`,
+`run --dry-run`, `run`, `run --review` and the service) asks once for all its
+candidates, up to 8 runs at a time, and skips the projects claimed. `run`,
+`run --review` and the service then ask again, uncached, for each project just
+before running Cargo, so a project released then is asked twice and a claim
+made after review is still honored. A claim made between that last answer and
+Cargo starting is missed, as is a process that starts in that window.
+`--include-active` and `--force` ignore
 claims as they ignore process activity, so with either flag the command does
 not run. A timed-out run is killed together with anything it started. The
 setting is not part of the policy hash, so changing it does not invalidate the
@@ -133,7 +139,7 @@ What the command can rely on:
 
 - the argument is the canonical project root, with symlinks resolved (on macOS
   `/tmp/x` arrives as `/private/tmp/x`);
-- stdin, stdout and stderr are closed;
+- stdin, stdout and stderr are connected to `/dev/null`;
 - under the service it inherits the service's environment, whose `PATH` is
   minimal, so use an absolute program path and absolute interpreters;
 - releases before this setting reject a config that contains it, so upgrade
