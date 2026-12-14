@@ -55,6 +55,9 @@ struct ConfigOutput<'a> {
     scan_interval: String,
     target_quiet_period: String,
     log_level: &'a str,
+    // Omitted when off, so a config saved with `config` stays loadable by
+    // releases that predate the key.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
     protect_command: &'a [String],
 }
 

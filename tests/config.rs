@@ -548,10 +548,10 @@ fn xdg_state_home_rejects_empty_and_relative_roots() {
 #[test]
 fn protect_command_defaults_off_and_round_trips() {
     assert!(Config::default().protect_command.is_empty());
-    assert!(Config::default()
+    assert!(!Config::default()
         .to_toml()
         .unwrap()
-        .contains("protect_command = []"));
+        .contains("protect_command"));
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

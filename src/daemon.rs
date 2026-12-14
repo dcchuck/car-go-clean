@@ -145,6 +145,9 @@ pub struct RunCycleResult {
     pub measurement_failures: i64,
     pub cleanup_failures: i64,
     pub coverage_incomplete: bool,
+    /// Projects protect_command failed to answer for, skipped as claimed.
+    /// Recorded as errors but not counted in `errors`, which counts attempts.
+    pub protect_command_failures: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,6 +579,19 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         let mut cargo_failures = 0;
         let mut measurement_failures = 0;
         let mut cleanup_failures = 0;
+        let mut protect_command_failures = 0;
+
+        // Ask protect_command about every candidate up front, so a claimed
+        // project is skipped before it is measured or announced; the
+        // pre-spawn check below asks again for a claim made since.
+        for (path, reason) in crate::protect_command::skip_claimed(
+            reviews.iter_mut().map(|prepared| &mut prepared.review),
+            &snapshot.protect_command,
+            &safety,
+        ) {
+            protect_command_failures += 1;
+            self.record_protect_command_failure(&path, &reason)?;
+        }
 
         let failures = self.store.unresolved_cleanup_failures()?;
         for prepared in &mut reviews {
@@ -659,8 +675,8 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                             )?,
                             None => CleanDecision::Skipped(SkipReason::OutOfScope),
                         };
-                        // protect_command is asked here, uncached, and only about a
-                        // project every other gate passed.
+                        // Ask protect_command again, uncached, for a claim made
+                        // since the batch above.
                         if review.decision == CleanDecision::Cleanable
                             && crate::protect_command::applies(&safety)
                         {
@@ -671,15 +687,8 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                             )
                             .pop();
                             if let Some(ProtectVerdict::Failed(reason)) = &verdict {
-                                // Not a run error: like a target read error, it
-                                // skips the project before any attempt.
-                                self.store.record_error(&ErrorRecord {
-                                    id: 0,
-                                    ts: revalidation_now,
-                                    category: "protect_command".to_string(),
-                                    path: path.to_str().map(str::to_owned),
-                                    message: format!("{reason}; project skipped as claimed"),
-                                })?;
+                                protect_command_failures += 1;
+                                self.record_protect_command_failure(&path, reason)?;
                             }
                             if verdict.is_some_and(|verdict| verdict != ProtectVerdict::Released) {
                                 review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
@@ -828,9 +837,22 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             measurement_failures,
             cleanup_failures,
             coverage_incomplete,
+            protect_command_failures,
         };
         self.log_run_cycle(&result);
         Ok(result)
+    }
+
+    /// Not a run error: like a target read error, it skips the project before
+    /// any attempt.
+    fn record_protect_command_failure(&self, path: &std::path::Path, reason: &str) -> Result<()> {
+        self.store.record_error(&ErrorRecord {
+            id: 0,
+            ts: self.clock.now(),
+            category: "protect_command".to_string(),
+            path: path.to_str().map(str::to_owned),
+            message: format!("{reason}; project skipped as claimed"),
+        })
     }
 
     fn authorized_observations(
@@ -877,7 +899,11 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             "coverage_incomplete".to_string(),
             Value::from(result.coverage_incomplete),
         );
-        if result.errors > 0 || result.coverage_incomplete {
+        fields.insert(
+            "protect_command_failures".to_string(),
+            Value::from(result.protect_command_failures),
+        );
+        if result.errors > 0 || result.coverage_incomplete || result.protect_command_failures > 0 {
             logger.warn_fields(
                 "clean cycle finished with failures or incomplete coverage",
                 fields,

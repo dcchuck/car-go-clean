@@ -13,7 +13,6 @@ use crate::outcome::{
     reason, CommandOutcome, CommandReport, CommandStatus, ScanErrorReport, StreamEvent,
 };
 use crate::policy::{ProcessEnvironment, ProtectedRootKind, RootProvenance, ScopePolicy};
-use crate::protect_command::{protect_command_verdicts, ProtectVerdict, PROTECT_COMMAND_TIMEOUT};
 use crate::safety::{
     bind_review_to_observation, review_project_with_identity_provider, review_summary,
     CleanDecision, ProjectClass, ProjectReview, SafetyOptions, SkipReason,
@@ -2095,6 +2094,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
             &crate::activity::SysinfoProcessInspector,
             RunSource::Reviewed,
         )?;
+        warn_protect_command_failures(result.protect_command_failures as usize);
         let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
         let scan_errors = diagnostics_scan_errors(&diagnostics);
         let status = run_result_status(&result, &scan_errors);
@@ -2211,6 +2211,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
             }
         });
     let result = daemon.run_cycle_with_safety(safety, &crate::activity::SysinfoProcessInspector)?;
+    warn_protect_command_failures(result.protect_command_failures as usize);
     let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
     scan_errors.extend(diagnostics_scan_errors(&diagnostics));
     normalize_scan_errors(&mut scan_errors);
@@ -2360,7 +2361,18 @@ fn project_reviews(
             Ok(review)
         })
         .collect::<Result<Vec<_>>>()?;
-    apply_protect_command(&mut reviews, protect_command, safety);
+    let protect_failures =
+        crate::protect_command::skip_claimed(reviews.iter_mut(), protect_command, safety);
+    for (path, reason) in &protect_failures {
+        store.record_error(&ErrorRecord {
+            id: 0,
+            ts: now,
+            category: "protect_command".to_string(),
+            path: path.to_str().map(str::to_owned),
+            message: format!("{reason}; project skipped as claimed"),
+        })?;
+    }
+    warn_protect_command_failures(protect_failures.len());
     record_review_diagnostics(store, &reviews)?;
     store.record_review_status(now, source, &review_summary(&reviews))?;
     Ok(ReviewBatch {
@@ -2960,40 +2972,11 @@ fn daemon_for_clean<'a>(
     .with_protect_command(cfg.protect_command.clone())
 }
 
-/// Asks protect_command about the projects every other gate left cleanable,
-/// and skips those it claims or fails to answer for.
-fn apply_protect_command(
-    reviews: &mut [ProjectReview],
-    command: &[String],
-    safety: &SafetyOptions,
-) {
-    if !crate::protect_command::applies(safety) {
-        return;
-    }
-    let candidates: Vec<&mut ProjectReview> = reviews
-        .iter_mut()
-        .filter(|review| review.decision == CleanDecision::Cleanable)
-        .collect();
-    let paths: Vec<PathBuf> = candidates
-        .iter()
-        .map(|review| review.path.clone())
-        .collect();
-    let verdicts = protect_command_verdicts(command, &paths, PROTECT_COMMAND_TIMEOUT);
-    let mut failures = Vec::new();
-    for (review, verdict) in candidates.into_iter().zip(verdicts) {
-        if verdict == ProtectVerdict::Released {
-            continue;
-        }
-        review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
-        if let ProtectVerdict::Failed(reason) = verdict {
-            failures.push((review.path.clone(), reason));
-        }
-    }
-    if let Some((path, reason)) = failures.first() {
+/// One line however many projects failed; each is in `logs --errors-only`.
+fn warn_protect_command_failures(count: usize) {
+    if count > 0 {
         eprintln!(
-            "warning: protect_command failed for {} project(s), treated as claimed; first: {}: {reason}",
-            failures.len(),
-            path.display()
+            "warning: protect_command failed for {count} project(s), which were treated as claimed; see `car-go-clean logs --errors-only`"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! `protect_command`: an external program that can veto cleanup of a project.
 //! See docs/configuration.md, "External protection command".
 
-use crate::safety::SafetyOptions;
+use crate::safety::{CleanDecision, ProjectReview, SafetyOptions, SkipReason};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -24,6 +24,39 @@ pub enum ProtectVerdict {
 /// `--include-active` and `--force` ignore claims, so the command is not run.
 pub fn applies(safety: &SafetyOptions) -> bool {
     !safety.include_active && !safety.force
+}
+
+/// Asks the command, as one batch, about the reviews that are still
+/// cleanable, and skips those it claims or fails to answer for as
+/// `active_process`. Returns each failure with its project path.
+pub fn skip_claimed<'r>(
+    reviews: impl IntoIterator<Item = &'r mut ProjectReview>,
+    command: &[String],
+    safety: &SafetyOptions,
+) -> Vec<(PathBuf, String)> {
+    if !applies(safety) {
+        return Vec::new();
+    }
+    let candidates: Vec<&mut ProjectReview> = reviews
+        .into_iter()
+        .filter(|review| review.decision == CleanDecision::Cleanable)
+        .collect();
+    let paths: Vec<PathBuf> = candidates
+        .iter()
+        .map(|review| review.path.clone())
+        .collect();
+    let verdicts = protect_command_verdicts(command, &paths, PROTECT_COMMAND_TIMEOUT);
+    let mut failures = Vec::new();
+    for (review, verdict) in candidates.into_iter().zip(verdicts) {
+        if verdict == ProtectVerdict::Released {
+            continue;
+        }
+        review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
+        if let ProtectVerdict::Failed(reason) = verdict {
+            failures.push((review.path.clone(), reason));
+        }
+    }
+    failures
 }
 
 /// Runs `command` (the program, then its arguments) once per project with the
