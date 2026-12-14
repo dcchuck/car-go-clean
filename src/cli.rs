@@ -1,4 +1,4 @@
-use crate::activity::{ProcessInspector, ProtectCommandInspector, SysinfoProcessInspector};
+use crate::activity::{ProcessInspector, SysinfoProcessInspector};
 use crate::cache::Cache;
 use crate::cleaner::{default_cargo_candidates, resolve_cargo_bin, Cleaner, RealRunner};
 use crate::config::{
@@ -13,6 +13,7 @@ use crate::outcome::{
     reason, CommandOutcome, CommandReport, CommandStatus, ScanErrorReport, StreamEvent,
 };
 use crate::policy::{ProcessEnvironment, ProtectedRootKind, RootProvenance, ScopePolicy};
+use crate::protect_command::ProtectCommandInspector;
 use crate::safety::{
     bind_review_to_observation, review_project_with_identity_provider, review_summary,
     CleanDecision, ProjectClass, ProjectReview, SafetyOptions, SkipReason,

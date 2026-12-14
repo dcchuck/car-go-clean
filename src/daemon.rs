@@ -340,7 +340,7 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             include_active: false,
             force: false,
         };
-        let inspector = crate::activity::ProtectCommandInspector::new(
+        let inspector = crate::protect_command::ProtectCommandInspector::new(
             &crate::activity::SysinfoProcessInspector,
             &snapshot.protect_command,
         );

@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
-use car_go_clean::activity::{
-    protect_command_claim, protect_command_verdicts, NoopProcessInspector, ProcessInspector,
-    ProtectCommandInspector, ProtectVerdict,
+use car_go_clean::activity::{NoopProcessInspector, ProcessInspector};
+use car_go_clean::protect_command::{
+    protect_command_claim, protect_command_verdicts, ProtectCommandInspector, ProtectVerdict,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

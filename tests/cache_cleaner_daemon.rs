@@ -7695,7 +7695,7 @@ fn repeated_marker_failures_back_off_but_reviewed_retries_still_validate_safety(
 #[cfg(unix)]
 #[test]
 fn protect_command_claim_after_review_is_seen_at_the_final_pre_spawn_check() {
-    use car_go_clean::activity::ProtectCommandInspector;
+    use car_go_clean::protect_command::ProtectCommandInspector;
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
@@ -7763,7 +7763,7 @@ fn protect_command_claim_after_review_is_seen_at_the_final_pre_spawn_check() {
 #[cfg(unix)]
 #[test]
 fn include_active_still_overrides_a_fresh_protect_command_claim() {
-    use car_go_clean::activity::ProtectCommandInspector;
+    use car_go_clean::protect_command::ProtectCommandInspector;
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
@@ -7817,7 +7817,7 @@ fn include_active_still_overrides_a_fresh_protect_command_claim() {
 #[cfg(unix)]
 #[test]
 fn a_broken_protect_command_is_recorded_as_an_error() {
-    use car_go_clean::activity::ProtectCommandInspector;
+    use car_go_clean::protect_command::ProtectCommandInspector;
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
