@@ -3,7 +3,6 @@ use crate::cache::Cache;
 use crate::cleaner::{CleanAttemptOutcome, Cleaner, CommandRunner};
 use crate::identity::{compare_persisted, IdentityComparison};
 use crate::logging::Logger;
-use crate::protect_command::{protect_command_verdicts, ProtectVerdict, PROTECT_COMMAND_TIMEOUT};
 use crate::safety::{
     bind_review_to_observation, revalidate_before_clean, review_project_with_identity_provider,
     review_summary, CleanDecision, ObservationIdentityStatus, ProjectReview, SafetyOptions,
@@ -584,14 +583,11 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         // Ask protect_command about every candidate up front, so a claimed
         // project is skipped before it is measured or announced; the
         // pre-spawn check below asks again for a claim made since.
-        for (path, reason) in crate::protect_command::skip_claimed(
+        protect_command_failures += self.skip_protect_claimed(
             reviews.iter_mut().map(|prepared| &mut prepared.review),
             &snapshot.protect_command,
             &safety,
-        ) {
-            protect_command_failures += 1;
-            self.record_protect_command_failure(&path, &reason)?;
-        }
+        )?;
 
         let failures = self.store.unresolved_cleanup_failures()?;
         for prepared in &mut reviews {
@@ -677,23 +673,11 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                         };
                         // Ask protect_command again, uncached, for a claim made
                         // since the batch above.
-                        if review.decision == CleanDecision::Cleanable
-                            && crate::protect_command::applies(&safety)
-                        {
-                            let verdict = protect_command_verdicts(
-                                &snapshot.protect_command,
-                                std::slice::from_ref(&path),
-                                PROTECT_COMMAND_TIMEOUT,
-                            )
-                            .pop();
-                            if let Some(ProtectVerdict::Failed(reason)) = &verdict {
-                                protect_command_failures += 1;
-                                self.record_protect_command_failure(&path, reason)?;
-                            }
-                            if verdict.is_some_and(|verdict| verdict != ProtectVerdict::Released) {
-                                review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
-                            }
-                        }
+                        protect_command_failures += self.skip_protect_claimed(
+                            std::iter::once(&mut *review),
+                            &snapshot.protect_command,
+                            &safety,
+                        )?;
                         Ok(review.decision == CleanDecision::Cleanable)
                     },
                 ) {
@@ -843,16 +827,24 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         Ok(result)
     }
 
-    /// Not a run error: like a target read error, it skips the project before
-    /// any attempt.
-    fn record_protect_command_failure(&self, path: &std::path::Path, reason: &str) -> Result<()> {
-        self.store.record_error(&ErrorRecord {
-            id: 0,
-            ts: self.clock.now(),
-            category: "protect_command".to_string(),
-            path: path.to_str().map(str::to_owned),
-            message: format!("{reason}; project skipped as claimed"),
-        })
+    /// `protect_command::skip_claimed`, recording each failure; returns how
+    /// many there were.
+    fn skip_protect_claimed<'r>(
+        &self,
+        reviews: impl IntoIterator<Item = &'r mut ProjectReview>,
+        command: &[String],
+        safety: &SafetyOptions,
+    ) -> Result<i64> {
+        let failures = crate::protect_command::skip_claimed(reviews, command, safety);
+        for (path, reason) in &failures {
+            self.store
+                .record_error(&crate::protect_command::failure_record(
+                    path,
+                    reason,
+                    self.clock.now(),
+                ))?;
+        }
+        Ok(failures.len() as i64)
     }
 
     fn authorized_observations(

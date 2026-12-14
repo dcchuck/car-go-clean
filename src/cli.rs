@@ -2364,13 +2364,7 @@ fn project_reviews(
     let protect_failures =
         crate::protect_command::skip_claimed(reviews.iter_mut(), protect_command, safety);
     for (path, reason) in &protect_failures {
-        store.record_error(&ErrorRecord {
-            id: 0,
-            ts: now,
-            category: "protect_command".to_string(),
-            path: path.to_str().map(str::to_owned),
-            message: format!("{reason}; project skipped as claimed"),
-        })?;
+        store.record_error(&crate::protect_command::failure_record(path, reason, now))?;
     }
     warn_protect_command_failures(protect_failures.len());
     record_review_diagnostics(store, &reviews)?;

@@ -2,10 +2,11 @@
 //! See docs/configuration.md, "External protection command".
 
 use crate::safety::{CleanDecision, ProjectReview, SafetyOptions, SkipReason};
+use crate::store::ErrorRecord;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long one run may take before it is killed and counts as a failure.
 pub const PROTECT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,7 +23,7 @@ pub enum ProtectVerdict {
 }
 
 /// `--include-active` and `--force` ignore claims, so the command is not run.
-pub fn applies(safety: &SafetyOptions) -> bool {
+fn applies(safety: &SafetyOptions) -> bool {
     !safety.include_active && !safety.force
 }
 
@@ -57,6 +58,19 @@ pub fn skip_claimed<'r>(
         }
     }
     failures
+}
+
+/// The error recorded for a project skipped because the command failed. It is
+/// not a run error: like a target read error, it skips the project before any
+/// attempt.
+pub fn failure_record(path: &Path, reason: &str, ts: SystemTime) -> ErrorRecord {
+    ErrorRecord {
+        id: 0,
+        ts,
+        category: "protect_command".to_string(),
+        path: path.to_str().map(str::to_owned),
+        message: format!("{reason}; project skipped as claimed"),
+    }
 }
 
 /// Runs `command` (the program, then its arguments) once per project with the

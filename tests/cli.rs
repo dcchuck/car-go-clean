@@ -5405,7 +5405,7 @@ fn protect_command_keeps_claimed_projects_out_of_review_and_cleanup() {
 
 #[cfg(unix)]
 #[test]
-fn include_active_does_not_run_protect_command() {
+fn include_active_and_force_do_not_run_protect_command() {
     let work = tempfile::tempdir().unwrap();
     let ran = work.path().join("ran");
     let (config, state, home, path) = protect_command_fixture(
@@ -5414,21 +5414,13 @@ fn include_active_does_not_run_protect_command() {
         &format!("touch '{}'\nexit 0", ran.display()),
     );
 
-    car_go_clean(
-        &config,
-        &state,
-        &home,
-        &path,
-        &["run", "--dry-run", "--include-active"],
-    )
-    .assert()
-    .success()
-    .stdout(contains("Cleanable projects: 1"));
-
-    assert!(
-        !ran.exists(),
-        "protect_command ran although every claim is ignored"
-    );
+    for flag in ["--include-active", "--force"] {
+        car_go_clean(&config, &state, &home, &path, &["run", "--dry-run", flag])
+            .assert()
+            .success()
+            .stdout(contains("Cleanable projects: 1"));
+        assert!(!ran.exists(), "protect_command ran under {flag}");
+    }
 }
 
 #[cfg(unix)]
@@ -5486,34 +5478,6 @@ fn a_broken_protect_command_skips_projects_in_a_real_run_and_is_logged() {
         .stdout(contains(
             "protect_command exited 127; project skipped as claimed",
         ));
-}
-
-#[cfg(unix)]
-#[test]
-fn force_does_not_run_protect_command() {
-    let work = tempfile::tempdir().unwrap();
-    let ran = work.path().join("ran");
-    let (config, state, home, path) = protect_command_fixture(
-        &work,
-        &["keep"],
-        &format!("touch '{}'\nexit 0", ran.display()),
-    );
-
-    car_go_clean(
-        &config,
-        &state,
-        &home,
-        &path,
-        &["run", "--dry-run", "--force"],
-    )
-    .assert()
-    .success()
-    .stdout(contains("Cleanable projects: 1"));
-
-    assert!(
-        !ran.exists(),
-        "protect_command ran although every claim is ignored"
-    );
 }
 
 #[cfg(unix)]
