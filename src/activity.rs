@@ -21,18 +21,6 @@ pub struct ActivitySignal {
 
 pub trait ProcessInspector {
     fn active_projects(&self, projects: &[PathBuf]) -> Result<Vec<ActivitySignal>>;
-
-    /// A claim on one project that must be checked fresh at the final
-    /// pre-spawn boundary instead of being served from a cached sample.
-    fn fresh_claim(&self, _project: &Path) -> Option<ActivitySignal> {
-        None
-    }
-
-    /// Projects an external check failed to answer for since the last call,
-    /// with the reason, at most one per project. Each was treated as claimed.
-    fn take_failures(&self) -> Vec<(PathBuf, String)> {
-        Vec::new()
-    }
 }
 
 pub struct ActivitySampler<'a, I: ProcessInspector + ?Sized> {
@@ -70,16 +58,6 @@ impl<'a, I: ProcessInspector + ?Sized> ActivitySampler<'a, I> {
             self.sampled_at = Some(now);
         }
         Ok(&self.active)
-    }
-
-    /// Bypasses the sample cache; see `ProcessInspector::fresh_claim`.
-    pub fn fresh_claim(&self, project: &Path) -> Option<ActivitySignal> {
-        self.inspector.fresh_claim(project)
-    }
-
-    /// See `ProcessInspector::take_failures`.
-    pub fn take_failures(&self) -> Vec<(PathBuf, String)> {
-        self.inspector.take_failures()
     }
 }
 

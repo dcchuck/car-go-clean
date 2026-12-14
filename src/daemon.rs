@@ -3,6 +3,7 @@ use crate::cache::Cache;
 use crate::cleaner::{CleanAttemptOutcome, Cleaner, CommandRunner};
 use crate::identity::{compare_persisted, IdentityComparison};
 use crate::logging::Logger;
+use crate::protect_command::{protect_command_verdicts, ProtectVerdict, PROTECT_COMMAND_TIMEOUT};
 use crate::safety::{
     bind_review_to_observation, revalidate_before_clean, review_project_with_identity_provider,
     review_summary, CleanDecision, ObservationIdentityStatus, ProjectReview, SafetyOptions,
@@ -206,6 +207,7 @@ pub struct Daemon<'a, R: CommandRunner> {
     clock: Arc<dyn Clock>,
     cycle_factory: Option<Arc<dyn DaemonCycleFactory>>,
     target_reporter: Option<Arc<TargetReporter>>,
+    protect_command: Vec<String>,
 }
 
 impl<'a, R: CommandRunner> Daemon<'a, R> {
@@ -226,6 +228,7 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             clock: Arc::new(SystemClock),
             cycle_factory: None,
             target_reporter: None,
+            protect_command: Vec::new(),
         }
     }
 
@@ -244,6 +247,13 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         self
     }
 
+    /// The `protect_command` for cycles without a cycle factory, whose
+    /// snapshots carry their own.
+    pub fn with_protect_command(mut self, command: Vec<String>) -> Self {
+        self.protect_command = command;
+        self
+    }
+
     pub fn with_target_reporter(
         mut self,
         reporter: impl Fn(&ProjectReview) + Send + Sync + 'static,
@@ -255,7 +265,8 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
     fn cycle_snapshot(&self) -> Result<DaemonCycleSnapshot> {
         match &self.cycle_factory {
             Some(factory) => factory.snapshot(),
-            None => Ok(DaemonCycleSnapshot::new(self.scanner.clone(), self.opts)),
+            None => Ok(DaemonCycleSnapshot::new(self.scanner.clone(), self.opts)
+                .with_protect_command(self.protect_command.clone())),
         }
     }
 
@@ -340,11 +351,7 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             include_active: false,
             force: false,
         };
-        let inspector = crate::protect_command::ProtectCommandInspector::new(
-            &crate::activity::SysinfoProcessInspector,
-            &snapshot.protect_command,
-        );
-        self.run_cycle_with_snapshot(&snapshot, opts, &inspector)?;
+        self.run_cycle_with_snapshot(&snapshot, opts, &crate::activity::SysinfoProcessInspector)?;
         Ok(())
     }
 
@@ -652,14 +659,31 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                             )?,
                             None => CleanDecision::Skipped(SkipReason::OutOfScope),
                         };
-                        // The activity sample above may be cached; a claim such as
-                        // protect_command is rechecked fresh, with the same overrides.
+                        // protect_command is asked here, uncached, and only about a
+                        // project every other gate passed.
                         if review.decision == CleanDecision::Cleanable
-                            && !safety.force
-                            && !safety.include_active
-                            && activity_sampler.fresh_claim(&path).is_some()
+                            && crate::protect_command::applies(&safety)
                         {
-                            review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
+                            let verdict = protect_command_verdicts(
+                                &snapshot.protect_command,
+                                std::slice::from_ref(&path),
+                                PROTECT_COMMAND_TIMEOUT,
+                            )
+                            .pop();
+                            if let Some(ProtectVerdict::Failed(reason)) = &verdict {
+                                // Not a run error: like a target read error, it
+                                // skips the project before any attempt.
+                                self.store.record_error(&ErrorRecord {
+                                    id: 0,
+                                    ts: revalidation_now,
+                                    category: "protect_command".to_string(),
+                                    path: path.to_str().map(str::to_owned),
+                                    message: format!("{reason}; project skipped as claimed"),
+                                })?;
+                            }
+                            if verdict.is_some_and(|verdict| verdict != ProtectVerdict::Released) {
+                                review.decision = CleanDecision::Skipped(SkipReason::ActiveProcess);
+                            }
                         }
                         Ok(review.decision == CleanDecision::Cleanable)
                     },
@@ -783,18 +807,6 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             .into_iter()
             .map(|prepared| prepared.review)
             .collect::<Vec<_>>();
-        // A broken protect_command fails closed; record why, so the skips it
-        // caused are not mistaken for activity.
-        for (path, reason) in activity_sampler.take_failures() {
-            errors_count += 1;
-            self.store.record_error(&ErrorRecord {
-                id: 0,
-                ts: self.clock.now(),
-                category: "protect_command".to_string(),
-                path: path.to_str().map(str::to_owned),
-                message: format!("{reason}; project skipped as claimed"),
-            })?;
-        }
         let summary = review_summary(&final_reviews);
         let skipped = summary.skipped_projects as i64 + cleaner_skipped;
         self.store

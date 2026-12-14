@@ -7693,181 +7693,137 @@ fn repeated_marker_failures_back_off_but_reviewed_retries_still_validate_safety(
 }
 
 #[cfg(unix)]
-#[test]
-fn protect_command_claim_after_review_is_seen_at_the_final_pre_spawn_check() {
-    use car_go_clean::protect_command::ProtectCommandInspector;
+struct ProtectFixture {
+    root: tempfile::TempDir,
+    project: PathBuf,
+    command: Vec<String>,
+    _db: tempfile::TempDir,
+    store: Store,
+}
+
+/// One cleanable project and a protect_command hook running `hook_body`.
+#[cfg(unix)]
+fn protect_fixture(hook_body: &str) -> ProtectFixture {
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     write_file(&project.join("Cargo.toml"), b"[package]\n");
     write_file(&project.join("target/debug/server"), &[0; 2048]);
-    let lease = root.path().join("lease");
     let hook = root.path().join("protect");
-    write_file(
-        &hook,
-        format!(
-            "#!/bin/sh\n[ -e '{}' ] && exit 0\nexit 1\n",
-            lease.display()
-        )
-        .as_bytes(),
-    );
+    write_file(&hook, format!("#!/bin/sh\n{hook_body}\n").as_bytes());
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let command = vec![hook.to_string_lossy().into_owned()];
-
-    let db_dir = tempfile::tempdir().unwrap();
-    let store = Store::open(db_dir.path().join("state.db")).unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let store = Store::open(db.path().join("state.db")).unwrap();
     store.migrate().unwrap();
-    let runner = FakeRunner {
-        delete_target: true,
-        ..FakeRunner::default()
-    };
-    let reporter_lease = lease.clone();
-    let daemon = Daemon::new(
-        &store,
-        Cache::new(&store),
+    ProtectFixture {
+        command: vec![hook.to_string_lossy().into_owned()],
+        root,
+        project,
+        _db: db,
+        store,
+    }
+}
+
+#[cfg(unix)]
+fn protect_daemon(fixture: &ProtectFixture, runner: FakeRunner) -> Daemon<'_, FakeRunner> {
+    Daemon::new(
+        &fixture.store,
+        Cache::new(&fixture.store),
         authoritative_scanner(ScannerOptions {
-            roots: vec![root.path().to_path_buf()],
+            roots: vec![fixture.root.path().to_path_buf()],
             project_dirs: vec![],
             excludes: vec![],
         }),
-        Cleaner::new("cargo", runner.clone(), Duration::from_secs(60)),
+        Cleaner::new("cargo", runner, Duration::from_secs(60)),
         DaemonOptions {
             target_quiet_period: Duration::ZERO,
             ..DaemonOptions::default()
         },
     )
+    .with_protect_command(fixture.command.clone())
+}
+
+#[cfg(unix)]
+fn protect_safety(include_active: bool) -> SafetyOptions {
+    SafetyOptions {
+        target_quiet_period: Duration::ZERO,
+        include_managed_cache: false,
+        include_active,
+        force: false,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn protect_command_claim_after_review_is_seen_at_the_final_pre_spawn_check() {
+    let fixture = protect_fixture("[ -e \"$(dirname \"$0\")/lease\" ] && exit 0\nexit 1");
+    let lease = fixture.root.path().join("lease");
+    let runner = FakeRunner {
+        delete_target: true,
+        ..FakeRunner::default()
+    };
+    let reporter_lease = lease.clone();
     // The attempt reporter runs after review and immediately before the final
     // pre-spawn validator: an agent takes its lease in that window.
-    .with_target_reporter(move |_| fs::write(&reporter_lease, b"").unwrap());
+    let daemon = protect_daemon(&fixture, runner.clone())
+        .with_target_reporter(move |_| fs::write(&reporter_lease, b"").unwrap());
     daemon.scan_cycle().unwrap();
 
     let result = daemon
-        .run_cycle_with_safety(
-            SafetyOptions {
-                target_quiet_period: Duration::ZERO,
-                include_managed_cache: false,
-                include_active: false,
-                force: false,
-            },
-            &ProtectCommandInspector::new(&NoopProcessInspector, &command),
-        )
+        .run_cycle_with_safety(protect_safety(false), &NoopProcessInspector)
         .unwrap();
 
     assert!(lease.exists(), "the reporter should have taken the lease");
     assert!(runner.calls.lock().unwrap().is_empty());
     assert_eq!(result.cleaned, 0);
-    assert!(project.join("target/debug/server").exists());
+    assert!(fixture.project.join("target/debug/server").exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn include_active_still_overrides_a_fresh_protect_command_claim() {
-    use car_go_clean::protect_command::ProtectCommandInspector;
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    write_file(&project.join("Cargo.toml"), b"[package]\n");
-    write_file(&project.join("target/debug/server"), &[0; 2048]);
-    let hook = root.path().join("protect");
-    write_file(&hook, b"#!/bin/sh\nexit 0\n");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let command = vec![hook.to_string_lossy().into_owned()];
-
-    let db_dir = tempfile::tempdir().unwrap();
-    let store = Store::open(db_dir.path().join("state.db")).unwrap();
-    store.migrate().unwrap();
+fn include_active_cleans_without_running_protect_command() {
+    let fixture = protect_fixture("touch \"$(dirname \"$0\")/ran\"\nexit 0");
+    let ran = fixture.root.path().join("ran");
     let runner = FakeRunner {
         delete_target: true,
         ..FakeRunner::default()
     };
-    let daemon = Daemon::new(
-        &store,
-        Cache::new(&store),
-        authoritative_scanner(ScannerOptions {
-            roots: vec![root.path().to_path_buf()],
-            project_dirs: vec![],
-            excludes: vec![],
-        }),
-        Cleaner::new("cargo", runner.clone(), Duration::from_secs(60)),
-        DaemonOptions {
-            target_quiet_period: Duration::ZERO,
-            ..DaemonOptions::default()
-        },
-    );
+    let daemon = protect_daemon(&fixture, runner.clone());
     daemon.scan_cycle().unwrap();
 
     let result = daemon
-        .run_cycle_with_safety(
-            SafetyOptions {
-                target_quiet_period: Duration::ZERO,
-                include_managed_cache: false,
-                include_active: true,
-                force: false,
-            },
-            &ProtectCommandInspector::new(&NoopProcessInspector, &command),
-        )
+        .run_cycle_with_safety(protect_safety(true), &NoopProcessInspector)
         .unwrap();
 
     assert_eq!(result.cleaned, 1);
     assert_eq!(runner.calls.lock().unwrap().len(), 1);
+    assert!(
+        !ran.exists(),
+        "protect_command ran although every claim is ignored"
+    );
 }
 
 #[cfg(unix)]
 #[test]
-fn a_broken_protect_command_is_recorded_as_an_error() {
-    use car_go_clean::protect_command::ProtectCommandInspector;
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("project");
-    write_file(&project.join("Cargo.toml"), b"[package]\n");
-    write_file(&project.join("target/debug/server"), &[0; 2048]);
-    let hook = root.path().join("protect");
-    write_file(&hook, b"#!/bin/sh\nexit 127\n");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let command = vec![hook.to_string_lossy().into_owned()];
-
-    let db_dir = tempfile::tempdir().unwrap();
-    let store = Store::open(db_dir.path().join("state.db")).unwrap();
-    store.migrate().unwrap();
+fn a_broken_protect_command_is_recorded_without_counting_as_a_run_error() {
+    let fixture = protect_fixture("exit 127");
     let runner = FakeRunner {
         delete_target: true,
         ..FakeRunner::default()
     };
-    let daemon = Daemon::new(
-        &store,
-        Cache::new(&store),
-        authoritative_scanner(ScannerOptions {
-            roots: vec![root.path().to_path_buf()],
-            project_dirs: vec![],
-            excludes: vec![],
-        }),
-        Cleaner::new("cargo", runner.clone(), Duration::from_secs(60)),
-        DaemonOptions {
-            target_quiet_period: Duration::ZERO,
-            ..DaemonOptions::default()
-        },
-    );
+    let daemon = protect_daemon(&fixture, runner.clone());
     daemon.scan_cycle().unwrap();
 
     let result = daemon
-        .run_cycle_with_safety(
-            SafetyOptions {
-                target_quiet_period: Duration::ZERO,
-                include_managed_cache: false,
-                include_active: false,
-                force: false,
-            },
-            &ProtectCommandInspector::new(&NoopProcessInspector, &command),
-        )
+        .run_cycle_with_safety(protect_safety(false), &NoopProcessInspector)
         .unwrap();
 
     assert_eq!(result.cleaned, 0);
-    assert_eq!(result.errors, 1);
+    // Run errors count failed attempts; this project was skipped before one.
+    assert_eq!(result.errors, 0);
     assert!(runner.calls.lock().unwrap().is_empty());
-    let errors = store.errors_since(SystemTime::UNIX_EPOCH).unwrap();
+    let errors = fixture.store.errors_since(SystemTime::UNIX_EPOCH).unwrap();
     let recorded = errors
         .iter()
         .filter(|error| error.category == "protect_command")
