@@ -783,6 +783,18 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             .into_iter()
             .map(|prepared| prepared.review)
             .collect::<Vec<_>>();
+        // A broken protect_command fails closed; record why, so the skips it
+        // caused are not mistaken for activity.
+        for (path, reason) in activity_sampler.take_failures() {
+            errors_count += 1;
+            self.store.record_error(&ErrorRecord {
+                id: 0,
+                ts: self.clock.now(),
+                category: "protect_command".to_string(),
+                path: path.to_str().map(str::to_owned),
+                message: format!("{reason}; project skipped as claimed"),
+            })?;
+        }
         let summary = review_summary(&final_reviews);
         let skipped = summary.skipped_projects as i64 + cleaner_skipped;
         self.store

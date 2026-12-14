@@ -2091,7 +2091,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
                 .collect(),
             plan.coverage_incomplete,
             reviewed_safety,
-            &activity_inspector(&cfg),
+            &activity_inspector(&cfg, &reviewed_safety),
             RunSource::Reviewed,
         )?;
         let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
@@ -2209,7 +2209,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
                 );
             }
         });
-    let result = daemon.run_cycle_with_safety(safety, &activity_inspector(&cfg))?;
+    let result = daemon.run_cycle_with_safety(safety, &activity_inspector(&cfg, &safety))?;
     let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
     scan_errors.extend(diagnostics_scan_errors(&diagnostics));
     normalize_scan_errors(&mut scan_errors);
@@ -2321,8 +2321,17 @@ fn project_reviews(
     let durable_generation_incomplete =
         store.current_generation_coverage_incomplete(policy.hash())?;
     let discovery_blocks = store.blocked_worktree_discovery_paths()?;
-    let activity = ProtectCommandInspector::new(&SysinfoProcessInspector, protect_command)
-        .active_projects(&paths)?;
+    let inspector = ProtectCommandInspector::new(
+        &SysinfoProcessInspector,
+        protect_command_for(protect_command, safety),
+    );
+    let activity = inspector.active_projects(&paths)?;
+    for (path, reason) in inspector.take_failures() {
+        eprintln!(
+            "warning: {reason} for {}; project treated as claimed",
+            path.display()
+        );
+    }
 
     let reviews = observations
         .iter()
@@ -2958,8 +2967,23 @@ fn daemon_for_clean<'a>(
     )
 }
 
-fn activity_inspector(cfg: &Config) -> ProtectCommandInspector<'_, SysinfoProcessInspector> {
-    ProtectCommandInspector::new(&SysinfoProcessInspector, &cfg.protect_command)
+fn activity_inspector<'a>(
+    cfg: &'a Config,
+    safety: &SafetyOptions,
+) -> ProtectCommandInspector<'a, SysinfoProcessInspector> {
+    ProtectCommandInspector::new(
+        &SysinfoProcessInspector,
+        protect_command_for(&cfg.protect_command, safety),
+    )
+}
+
+/// `--include-active` and `--force` ignore every claim, so the command is not run.
+fn protect_command_for<'a>(command: &'a [String], safety: &SafetyOptions) -> &'a [String] {
+    if safety.include_active || safety.force {
+        &[]
+    } else {
+        command
+    }
 }
 
 fn scanner_for(cfg: &Config, policy: &ScopePolicy) -> Scanner {

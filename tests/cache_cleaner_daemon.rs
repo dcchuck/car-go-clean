@@ -7813,3 +7813,72 @@ fn include_active_still_overrides_a_fresh_protect_command_claim() {
     assert_eq!(result.cleaned, 1);
     assert_eq!(runner.calls.lock().unwrap().len(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_broken_protect_command_is_recorded_as_an_error() {
+    use car_go_clean::activity::ProtectCommandInspector;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    write_file(&project.join("Cargo.toml"), b"[package]\n");
+    write_file(&project.join("target/debug/server"), &[0; 2048]);
+    let hook = root.path().join("protect");
+    write_file(&hook, b"#!/bin/sh\nexit 127\n");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let command = vec![hook.to_string_lossy().into_owned()];
+
+    let db_dir = tempfile::tempdir().unwrap();
+    let store = Store::open(db_dir.path().join("state.db")).unwrap();
+    store.migrate().unwrap();
+    let runner = FakeRunner {
+        delete_target: true,
+        ..FakeRunner::default()
+    };
+    let daemon = Daemon::new(
+        &store,
+        Cache::new(&store),
+        authoritative_scanner(ScannerOptions {
+            roots: vec![root.path().to_path_buf()],
+            project_dirs: vec![],
+            excludes: vec![],
+        }),
+        Cleaner::new("cargo", runner.clone(), Duration::from_secs(60)),
+        DaemonOptions {
+            target_quiet_period: Duration::ZERO,
+            ..DaemonOptions::default()
+        },
+    );
+    daemon.scan_cycle().unwrap();
+
+    let result = daemon
+        .run_cycle_with_safety(
+            SafetyOptions {
+                target_quiet_period: Duration::ZERO,
+                include_managed_cache: false,
+                include_active: false,
+                force: false,
+            },
+            &ProtectCommandInspector::new(&NoopProcessInspector, &command),
+        )
+        .unwrap();
+
+    assert_eq!(result.cleaned, 0);
+    assert_eq!(result.errors, 1);
+    assert!(runner.calls.lock().unwrap().is_empty());
+    let errors = store.errors_since(SystemTime::UNIX_EPOCH).unwrap();
+    let recorded = errors
+        .iter()
+        .filter(|error| error.category == "protect_command")
+        .collect::<Vec<_>>();
+    assert_eq!(recorded.len(), 1, "{errors:?}");
+    assert_eq!(
+        recorded[0].message,
+        "protect_command exited 127; project skipped as claimed"
+    );
+    assert!(recorded[0]
+        .path
+        .as_deref()
+        .is_some_and(|path| path.ends_with("project")));
+}

@@ -5372,3 +5372,62 @@ fn protect_command_keeps_claimed_projects_out_of_review_and_cleanup() {
     assert!(root.join("keep/target/blob.bin").exists());
     assert!(!root.join("free/target").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn include_active_does_not_run_protect_command() {
+    let work = tempfile::tempdir().unwrap();
+    let (config, state, home, path) = review_fixture(&work, &["keep"]);
+    let ran = work.path().join("ran");
+    let guard = work.path().join("guard");
+    write_executable(
+        &guard,
+        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", ran.display()),
+    );
+    let mut contents = fs::read_to_string(&config).unwrap();
+    contents.push_str(&format!("protect_command = [\"{}\"]\n", guard.display()));
+    fs::write(&config, contents).unwrap();
+
+    Command::cargo_bin("car-go-clean")
+        .unwrap()
+        .args(["run", "--dry-run", "--include-active", "--config"])
+        .arg(&config)
+        .args(["--state-dir"])
+        .arg(&state)
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .assert()
+        .success()
+        .stdout(contains("Cleanable projects: 1"));
+
+    assert!(
+        !ran.exists(),
+        "protect_command ran although every claim is ignored"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_protect_command_warns_in_a_dry_run() {
+    let work = tempfile::tempdir().unwrap();
+    let (config, state, home, path) = review_fixture(&work, &["keep"]);
+    let guard = work.path().join("guard");
+    write_executable(&guard, "#!/bin/sh\nexit 127\n");
+    let mut contents = fs::read_to_string(&config).unwrap();
+    contents.push_str(&format!("protect_command = [\"{}\"]\n", guard.display()));
+    fs::write(&config, contents).unwrap();
+
+    Command::cargo_bin("car-go-clean")
+        .unwrap()
+        .args(["run", "--dry-run", "--config"])
+        .arg(&config)
+        .args(["--state-dir"])
+        .arg(&state)
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .assert()
+        .success()
+        .stdout(contains("active_process=1"))
+        .stderr(contains("warning: protect_command exited 127 for "))
+        .stderr(contains("project treated as claimed"));
+}

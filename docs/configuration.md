@@ -112,16 +112,25 @@ the project path appended as the last argument:
 - exit `0` claims the project: it is treated as active and skipped as
   `active_process`;
 - exit `1` leaves the decision to the other gates;
-- any other exit code, a signal, a failure to start, or running longer than 10
-  seconds also claims the project, so a broken command fails closed.
+- any other exit code, a signal, a failure to start, or a timeout also claims
+  the project, so a broken command fails closed. These failures are recorded as
+  `protect_command` errors (counted by `car-go-clean health`) and printed as
+  warnings by `projects`, `status --refresh` and `run --dry-run`, so a broken
+  command is not mistaken for activity.
+
+Up to 8 runs go at once, and every run in one sample shares a single 10-second
+deadline: a run still going then is killed with anything it started, and
+projects not yet checked count as timed out. A hung command therefore delays a
+sample by 10 seconds, not 10 seconds per project.
 
 The command can only remove projects from cleanup, never add them. It runs
 during review and again immediately before Cargo. Process activity is sampled
 at most every 30 seconds, but the final pre-spawn check always runs
 `protect_command` fresh for that one project, so a claim made after review is
-never missed. `--include-active` and `--force` bypass it as they bypass process
-activity. It is not part of the
-policy hash, so changing it does not invalidate the current generation.
+never missed. `--include-active` and `--force` ignore claims as they ignore
+process activity, so with either flag the command is not run at all. It is not
+part of the policy hash, so changing it does not invalidate the current
+generation.
 
 ## Legacy key and migration
 
