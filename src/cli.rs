@@ -1,6 +1,8 @@
 use crate::activity::ProcessInspector;
 use crate::cache::Cache;
-use crate::cleaner::{default_cargo_candidates, resolve_cargo_bin, Cleaner, RealRunner};
+use crate::cleaner::{
+    default_cargo_candidates, resolve_cargo_bin, CleanOutcome, Cleaner, CommandRunner, RealRunner,
+};
 use crate::config::{
     default_path, load, load_default, paths, prepare_default_migration, prepare_migration, Config,
     ConfigWarning, PathSet,
@@ -27,7 +29,7 @@ use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, BufRead, IsTerminal, Read};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -471,11 +473,9 @@ fn print_json(value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-fn print_stream_event(event: &'static str, data: serde_json::Value) {
-    match serde_json::to_string(&StreamEvent::new(event, data)) {
-        Ok(serialized) => println!("{serialized}"),
-        Err(_) => println!("{{\"format_version\":1,\"event\":\"{event}\",\"data\":null}}"),
-    }
+fn print_stream_event(event: &'static str, data: serde_json::Value) -> io::Result<()> {
+    let line = serde_json::to_string(&StreamEvent::new(event, data))?;
+    writeln!(io::stdout(), "{line}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -1991,7 +1991,7 @@ fn scan_and_report(
                     }).collect::<Vec<_>>(),
                     "result": report.data,
                 }),
-            );
+            )?;
         }
     } else {
         println!("Scan complete: errors={}", result.errors);
@@ -2059,24 +2059,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
             )
             .map_err(|error| anyhow!(error))?;
         let cargo = resolve_cargo_bin(&default_cargo_candidates())?;
-        let daemon =
-            daemon_for_clean(&store, &cfg, cargo, &policy).with_target_reporter(move |review| {
-                if json {
-                    print_stream_event(
-                        "target",
-                        serde_json::json!({
-                            "project": review.path.to_string_lossy(),
-                            "target": review.target_path.to_string_lossy(),
-                        }),
-                    );
-                } else {
-                    println!(
-                        "Cleaning {} (project {})",
-                        review.target_path.display(),
-                        review.path.display()
-                    );
-                }
-            });
+        let daemon = daemon_for_clean(&store, &cfg, cargo, &policy, CliRunner { json });
         // Only rows already persisted as Cleanable reach the execution engine.
         // Preserve that plan-time managed-storage opt-in while current activity,
         // scan diagnostics, quiet-period, policy, and identity checks stay strict.
@@ -2192,24 +2175,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
     }
 
     let cargo = resolve_cargo_bin(&default_cargo_candidates())?;
-    let daemon =
-        daemon_for_clean(&store, &cfg, cargo, &policy).with_target_reporter(move |review| {
-            if json {
-                print_stream_event(
-                    "target",
-                    serde_json::json!({
-                        "project": review.path.to_string_lossy(),
-                        "target": review.target_path.to_string_lossy(),
-                    }),
-                );
-            } else {
-                println!(
-                    "Cleaning {} (project {})",
-                    review.target_path.display(),
-                    review.path.display()
-                );
-            }
-        });
+    let daemon = daemon_for_clean(&store, &cfg, cargo, &policy, CliRunner { json });
     let result = daemon.run_cycle_with_safety(safety, &crate::activity::SysinfoProcessInspector)?;
     warn_protect_command_failures(result.protect_command_failures as usize);
     let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
@@ -2718,7 +2684,7 @@ fn daemon(config_path: Option<PathBuf>, state_dir: Option<PathBuf>) -> Result<()
     logger.info("daemon starting");
     let cargo = resolve_cargo_bin(&default_cargo_candidates())?;
     let store = open_store_at(&path_set)?;
-    let daemon = daemon_for_clean(&store, &cfg, cargo, &policy)
+    let daemon = daemon_for_clean(&store, &cfg, cargo, &policy, RealRunner)
         .with_logger(logger)
         .with_cycle_factory(Arc::new(ConfigCycleFactory {
             config_source,
@@ -2946,17 +2912,48 @@ fn reconcile_review_state(store: &Store, cfg: &Config, policy: &ScopePolicy) -> 
     Ok(())
 }
 
-fn daemon_for_clean<'a>(
+#[derive(Clone, Copy)]
+struct CliRunner {
+    json: bool,
+}
+
+impl CommandRunner for CliRunner {
+    fn run(&self, project: &Path, cmd: &mut std::process::Command) -> Result<CleanOutcome> {
+        RealRunner::run_reporting_spawn(cmd, || {
+            let target = project.join("target");
+            // A closed progress pipe must not unwind while Cargo is running.
+            if self.json {
+                let _ = print_stream_event(
+                    "target",
+                    serde_json::json!({
+                        "project": project.to_string_lossy(),
+                        "target": target.to_string_lossy(),
+                    }),
+                );
+            } else {
+                let _ = writeln!(
+                    io::stdout(),
+                    "Cleaning {} (project {})",
+                    target.display(),
+                    project.display()
+                );
+            }
+        })
+    }
+}
+
+fn daemon_for_clean<'a, R: CommandRunner>(
     store: &'a Store,
     cfg: &Config,
     cargo_bin: PathBuf,
     policy: &ScopePolicy,
-) -> Daemon<'a, RealRunner> {
+    runner: R,
+) -> Daemon<'a, R> {
     Daemon::new(
         store,
         Cache::new(store),
         scanner_for(cfg, policy),
-        Cleaner::new(cargo_bin, RealRunner, cfg.clean_interval),
+        Cleaner::new(cargo_bin, runner, cfg.clean_interval),
         DaemonOptions {
             clean_interval: cfg.clean_interval,
             scan_interval: cfg.scan_interval,
