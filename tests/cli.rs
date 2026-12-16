@@ -5323,3 +5323,203 @@ fn verbose_preserves_incomplete_status_and_invalid_config_json() {
     assert_eq!(verbose_json.status.code(), Some(1));
     assert_eq!(json.stdout, verbose_json.stdout);
 }
+
+/// `review_fixture` plus a `protect_command` hook running `hook_body` and a
+/// fake `cargo` that removes `target`.
+#[cfg(unix)]
+fn protect_command_fixture(
+    work: &tempfile::TempDir,
+    project_names: &[&str],
+    hook_body: &str,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let (config, state, home, path) = review_fixture(work, project_names);
+    let guard = work.path().join("guard");
+    write_executable(&guard, &format!("#!/bin/sh\n{hook_body}\n"));
+    let mut contents = fs::read_to_string(&config).unwrap();
+    contents.push_str(&format!("protect_command = [\"{}\"]\n", guard.display()));
+    fs::write(&config, contents).unwrap();
+    write_executable(&work.path().join("bin/cargo"), "#!/bin/sh\nrm -rf target\n");
+    std::thread::sleep(Duration::from_millis(10));
+    (config, state, home, path)
+}
+
+#[cfg(unix)]
+fn car_go_clean(
+    config: &std::path::Path,
+    state: &std::path::Path,
+    home: &std::path::Path,
+    path: &std::path::Path,
+    args: &[&str],
+) -> Command {
+    let mut command = Command::cargo_bin("car-go-clean").unwrap();
+    command
+        .args(args)
+        .arg("--config")
+        .arg(config)
+        .arg("--state-dir")
+        .arg(state)
+        .env("HOME", home)
+        .env("PATH", path);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn protect_command_keeps_claimed_projects_out_of_review_and_cleanup() {
+    let work = tempfile::tempdir().unwrap();
+    let asked = work.path().join("asked");
+    let (config, state, home, path) = protect_command_fixture(
+        &work,
+        &["keep", "free"],
+        &format!(
+            "echo \"$1\" >> '{}'\ncase \"$1\" in */keep) exit 0 ;; *) exit 1 ;; esac",
+            asked.display()
+        ),
+    );
+    let root = work.path().join("root");
+    // A project with no target is no candidate, so the hook is never asked.
+    fs::create_dir_all(root.join("notarget")).unwrap();
+    fs::write(root.join("notarget/Cargo.toml"), "[workspace]\n").unwrap();
+
+    car_go_clean(
+        &config,
+        &state,
+        &home,
+        &path,
+        &["run", "--dry-run", "--all"],
+    )
+    .assert()
+    .success()
+    .stdout(contains("Cleanable projects: 1"))
+    .stdout(contains("active_process=1"));
+    car_go_clean(&config, &state, &home, &path, &["run"])
+        .assert()
+        .success()
+        .stdout(contains("Run complete: cleaned=1"))
+        .stdout(contains("keep/target").not());
+
+    assert!(root.join("keep/target/blob.bin").exists());
+    assert!(!root.join("free/target").exists());
+    assert!(!fs::read_to_string(&asked).unwrap().contains("notarget"));
+}
+
+#[cfg(unix)]
+#[test]
+fn include_active_and_force_do_not_run_protect_command() {
+    let work = tempfile::tempdir().unwrap();
+    let ran = work.path().join("ran");
+    let (config, state, home, path) = protect_command_fixture(
+        &work,
+        &["keep"],
+        &format!("touch '{}'\nexit 0", ran.display()),
+    );
+
+    for flag in ["--include-active", "--force"] {
+        car_go_clean(&config, &state, &home, &path, &["run", "--dry-run", flag])
+            .assert()
+            .success()
+            .stdout(contains("Cleanable projects: 1"));
+        assert!(!ran.exists(), "protect_command ran under {flag}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_protect_command_warns_once_in_a_dry_run() {
+    let work = tempfile::tempdir().unwrap();
+    let (config, state, home, path) = protect_command_fixture(&work, &["one", "two"], "exit 127");
+
+    let output = car_go_clean(&config, &state, &home, &path, &["run", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("active_process=2"))
+        .get_output()
+        .clone();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
+    assert!(stderr.contains("warning: protect_command failed for 2 project(s)"));
+
+    Command::cargo_bin("car-go-clean")
+        .unwrap()
+        .args(["logs", "--errors-only", "--state-dir"])
+        .arg(&state)
+        .assert()
+        .success()
+        .stdout(contains(
+            "protect_command exited 127; project skipped as claimed",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_protect_command_skips_projects_in_a_real_run_and_is_logged() {
+    let work = tempfile::tempdir().unwrap();
+    let (config, state, home, path) = protect_command_fixture(&work, &["keep"], "exit 127");
+
+    let output = car_go_clean(&config, &state, &home, &path, &["run", "--json"])
+        .assert()
+        .success()
+        .stderr(contains("warning: protect_command failed for 1 project(s)"))
+        .get_output()
+        .clone();
+    let report = terminal_report(&output.stdout, "run");
+    assert_eq!(report["data"]["cleaned"], 0, "{report}");
+    assert_eq!(report["data"]["errors"], 0, "{report}");
+    assert!(work.path().join("root/keep/target/blob.bin").exists());
+
+    Command::cargo_bin("car-go-clean")
+        .unwrap()
+        .args(["logs", "--errors-only", "--state-dir"])
+        .arg(&state)
+        .assert()
+        .success()
+        .stdout(contains("[protect_command]"))
+        .stdout(contains(
+            "protect_command exited 127; project skipped as claimed",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lease_taken_after_the_dry_run_keeps_a_reviewed_run_off_the_project() {
+    let work = tempfile::tempdir().unwrap();
+    let lease = work.path().join("lease");
+    let (config, state, home, path) = protect_command_fixture(
+        &work,
+        &["keep", "free"],
+        &format!(
+            "case \"$1\" in */keep) [ -e '{}' ] && exit 0 ;; esac\nexit 1",
+            lease.display()
+        ),
+    );
+    let (review_id, plan) = create_review_plan(&config, &state, &home, &path);
+    assert!(plan.contains("Cleanable projects: 2"), "{plan}");
+    fs::write(&lease, "").unwrap();
+
+    let output = car_go_clean(
+        &config,
+        &state,
+        &home,
+        &path,
+        &["run", "--review", &review_id.to_string(), "--json"],
+    )
+    .output()
+    .unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !stdout.contains("keep/target"),
+        "claimed project announced: {stdout}"
+    );
+    let report = terminal_report(stdout.as_bytes(), "run");
+    assert_eq!(report["data"]["cleaned"], 1, "{report}");
+    assert!(work.path().join("root/keep/target/blob.bin").exists());
+    assert!(!work.path().join("root/free/target").exists());
+    validate_upgrade_review_output(
+        review_id,
+        u8::try_from(output.status.code().unwrap()).unwrap(),
+        &stdout,
+    )
+    .success();
+}

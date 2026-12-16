@@ -68,7 +68,9 @@ The command pins both target and build-dir to the reviewed direct directory.
 
 Any process whose cwd or command references a project can block cleanup,
 including UI dev servers and shells. This is intentionally conservative;
-`active_process` does not mean a Rust build was identified. A recent regular-file
+`active_process` does not mean a Rust build was identified; it is also
+reported for a project that a configured `protect_command` claimed or failed to
+answer for (see the configuration reference). A recent regular-file
 mtime blocks cleanup within the quiet period. Directory-only changes and
 metadata-preserving copies are limitations of that heuristic. Process sampling,
 identity checks and final pre-spawn validation reduce races but cannot make

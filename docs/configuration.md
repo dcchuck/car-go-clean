@@ -25,6 +25,8 @@ clean_interval = "24h"
 scan_interval = "24h"
 target_quiet_period = "2h"
 log_level = "info"
+# Off when empty or absent; `config` omits it when off.
+# protect_command = ["~/.local/bin/disk-lease", "check"]
 ```
 
 - `scan_dirs` defaults to `[$HOME]`; `project_dirs` defaults to an empty list.
@@ -34,6 +36,8 @@ log_level = "info"
   `250ms`, `2h`, `1d`, or `1 week`.
 - `log_level` defaults to `info` and accepts only `debug`, `info`, `warn`, or
   `error`.
+- `protect_command` defaults to empty (off). See [External protection
+  command](#external-protection-command).
 
 [humantime]: https://docs.rs/humantime/latest/humantime/fn.parse_duration.html
 
@@ -92,6 +96,55 @@ installed. A missing optional absolute exclusion is normal. An absolute
 exclusion that exists but cannot be canonicalized is an authority error and
 blocks that cycle.
 
+## External protection command
+
+`protect_command` lets another tool veto cleanup, for example a session
+manager that knows which worktrees an agent is still using:
+
+```toml
+protect_command = ["~/.local/bin/disk-lease", "check"]
+```
+
+The first element is the program and must be an absolute path after `~` and
+`$NAME` expansion (arguments are passed as written); it runs directly, without a
+shell. car-go-clean asks it only about projects every other gate left
+cleanable, with the project path appended as the last argument:
+
+- exit `0` claims the project: it is skipped as `active_process`;
+- exit `1` releases it;
+- any other exit code, a signal, a failure to start, or running longer than 10
+  seconds also claims the project, so a broken command fails closed. Each such
+  failure is recorded as a `protect_command` error (see `logs --errors-only`),
+  and the command that hit it prints a one-line warning with the count (the
+  service logs it as a warning).
+
+**Exit `1` is the only answer that allows cleanup, and it is also the usual exit
+code of a crash** (an uncaught exception, a failing command under `set -e`). A
+wrapper script must exit with another code when it cannot answer.
+
+Every command that reviews or cleans (`projects`, `status --refresh`,
+`run --dry-run`, `run`, `run --review` and the service) asks once for all its
+candidates, up to 8 runs at a time, and skips the projects claimed. `run`,
+`run --review` and the service then ask again, uncached, for each project just
+before running Cargo, so a project released then is asked twice and a claim
+made after review is still honored. A claim made between that last answer and
+Cargo starting is missed, as is a process that starts in that window.
+`--include-active` and `--force` ignore
+claims as they ignore process activity, so with either flag the command does
+not run. A timed-out run is killed together with anything it started. The
+setting is not part of the policy hash, so changing it does not invalidate the
+current generation.
+
+What the command can rely on:
+
+- the argument is the canonical project root, with symlinks resolved (on macOS
+  `/tmp/x` arrives as `/private/tmp/x`);
+- stdin, stdout and stderr are connected to `/dev/null`;
+- under the service it inherits the service's environment, whose `PATH` is
+  minimal, so use an absolute program path and absolute interpreters;
+- releases before this setting reject a config that contains it, so upgrade
+  and restart the service before adding it.
+
 ## Legacy key and migration
 
 In v0.4, legacy `excludes` still loads with a deprecation warning. It has the
@@ -149,7 +202,8 @@ cannot transfer or clear an old failure.
 - `status --refresh`, `projects`, `projects --all`, `projects --risky`,
   `projects --active`, and `projects --json` expose the saved or refreshed
   review.
-- `logs --errors-only` shows scan, review, and clean diagnostics.
+- `logs --errors-only` shows scan, review, clean and `protect_command`
+  diagnostics.
 
 ## Cleanup authority and diagnostics
 

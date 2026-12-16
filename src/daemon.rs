@@ -103,11 +103,21 @@ impl Default for DaemonOptions {
 pub struct DaemonCycleSnapshot {
     scanner: Scanner,
     options: DaemonOptions,
+    protect_command: Vec<String>,
 }
 
 impl DaemonCycleSnapshot {
     pub fn new(scanner: Scanner, options: DaemonOptions) -> Self {
-        Self { scanner, options }
+        Self {
+            scanner,
+            options,
+            protect_command: Vec::new(),
+        }
+    }
+
+    pub fn with_protect_command(mut self, command: Vec<String>) -> Self {
+        self.protect_command = command;
+        self
     }
 
     pub fn scanner(&self) -> &Scanner {
@@ -134,6 +144,9 @@ pub struct RunCycleResult {
     pub measurement_failures: i64,
     pub cleanup_failures: i64,
     pub coverage_incomplete: bool,
+    /// Projects protect_command failed to answer for, skipped as claimed.
+    /// Recorded as errors but not counted in `errors`, which counts attempts.
+    pub protect_command_failures: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +209,7 @@ pub struct Daemon<'a, R: CommandRunner> {
     clock: Arc<dyn Clock>,
     cycle_factory: Option<Arc<dyn DaemonCycleFactory>>,
     target_reporter: Option<Arc<TargetReporter>>,
+    protect_command: Vec<String>,
 }
 
 impl<'a, R: CommandRunner> Daemon<'a, R> {
@@ -216,6 +230,7 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             clock: Arc::new(SystemClock),
             cycle_factory: None,
             target_reporter: None,
+            protect_command: Vec::new(),
         }
     }
 
@@ -234,6 +249,13 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         self
     }
 
+    /// The `protect_command` for cycles without a cycle factory, whose
+    /// snapshots carry their own.
+    pub fn with_protect_command(mut self, command: Vec<String>) -> Self {
+        self.protect_command = command;
+        self
+    }
+
     pub fn with_target_reporter(
         mut self,
         reporter: impl Fn(&ProjectReview) + Send + Sync + 'static,
@@ -245,7 +267,8 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
     fn cycle_snapshot(&self) -> Result<DaemonCycleSnapshot> {
         match &self.cycle_factory {
             Some(factory) => factory.snapshot(),
-            None => Ok(DaemonCycleSnapshot::new(self.scanner.clone(), self.opts)),
+            None => Ok(DaemonCycleSnapshot::new(self.scanner.clone(), self.opts)
+                .with_protect_command(self.protect_command.clone())),
         }
     }
 
@@ -555,6 +578,16 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
         let mut cargo_failures = 0;
         let mut measurement_failures = 0;
         let mut cleanup_failures = 0;
+        let mut protect_command_failures = 0;
+
+        // Ask protect_command about every candidate up front, so a claimed
+        // project is skipped before it is measured or announced; the
+        // pre-spawn check below asks again for a claim made since.
+        protect_command_failures += self.skip_protect_claimed(
+            reviews.iter_mut().map(|prepared| &mut prepared.review),
+            &snapshot.protect_command,
+            &safety,
+        )?;
 
         let failures = self.store.unresolved_cleanup_failures()?;
         for prepared in &mut reviews {
@@ -638,6 +671,13 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                             )?,
                             None => CleanDecision::Skipped(SkipReason::OutOfScope),
                         };
+                        // Ask protect_command again, uncached, for a claim made
+                        // since the batch above.
+                        protect_command_failures += self.skip_protect_claimed(
+                            std::iter::once(&mut *review),
+                            &snapshot.protect_command,
+                            &safety,
+                        )?;
                         Ok(review.decision == CleanDecision::Cleanable)
                     },
                 ) {
@@ -781,9 +821,30 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             measurement_failures,
             cleanup_failures,
             coverage_incomplete,
+            protect_command_failures,
         };
         self.log_run_cycle(&result);
         Ok(result)
+    }
+
+    /// `protect_command::skip_claimed`, recording each failure; returns how
+    /// many there were.
+    fn skip_protect_claimed<'r>(
+        &self,
+        reviews: impl IntoIterator<Item = &'r mut ProjectReview>,
+        command: &[String],
+        safety: &SafetyOptions,
+    ) -> Result<i64> {
+        let failures = crate::protect_command::skip_claimed(reviews, command, safety);
+        for (path, reason) in &failures {
+            self.store
+                .record_error(&crate::protect_command::failure_record(
+                    path,
+                    reason,
+                    self.clock.now(),
+                ))?;
+        }
+        Ok(failures.len() as i64)
     }
 
     fn authorized_observations(
@@ -830,7 +891,11 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
             "coverage_incomplete".to_string(),
             Value::from(result.coverage_incomplete),
         );
-        if result.errors > 0 || result.coverage_incomplete {
+        fields.insert(
+            "protect_command_failures".to_string(),
+            Value::from(result.protect_command_failures),
+        );
+        if result.errors > 0 || result.coverage_incomplete || result.protect_command_failures > 0 {
             logger.warn_fields(
                 "clean cycle finished with failures or incomplete coverage",
                 fields,

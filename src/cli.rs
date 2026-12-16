@@ -1083,6 +1083,7 @@ fn status(
             &policy,
             &safety,
             cfg.scan_interval,
+            &cfg.protect_command,
             "status --refresh",
         )?;
         if batch.coverage_incomplete {
@@ -1786,7 +1787,14 @@ fn projects(
         include_active: active,
         force: false,
     };
-    let batch = project_reviews(&store, &policy, &safety, cfg.scan_interval, "projects")?;
+    let batch = project_reviews(
+        &store,
+        &policy,
+        &safety,
+        cfg.scan_interval,
+        &cfg.protect_command,
+        "projects",
+    )?;
     let status = review_batch_incomplete_status(&batch);
     let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
     let scan_errors = review_batch_scan_errors(&batch, &diagnostics);
@@ -2086,6 +2094,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
             &crate::activity::SysinfoProcessInspector,
             RunSource::Reviewed,
         )?;
+        warn_protect_command_failures(result.protect_command_failures as usize);
         let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
         let scan_errors = diagnostics_scan_errors(&diagnostics);
         let status = run_result_status(&result, &scan_errors);
@@ -2114,7 +2123,14 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
 
     if dry_run {
         reconcile_review_state(&store, &cfg, &policy)?;
-        let batch = project_reviews(&store, &policy, &safety, cfg.scan_interval, "dry-run")?;
+        let batch = project_reviews(
+            &store,
+            &policy,
+            &safety,
+            cfg.scan_interval,
+            &cfg.protect_command,
+            "dry-run",
+        )?;
         status = status.merge(review_batch_incomplete_status(&batch));
         let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
         scan_errors.extend(review_batch_scan_errors(&batch, &diagnostics));
@@ -2195,6 +2211,7 @@ fn run_once(options: RunOptions) -> Result<CommandOutcome> {
             }
         });
     let result = daemon.run_cycle_with_safety(safety, &crate::activity::SysinfoProcessInspector)?;
+    warn_protect_command_failures(result.protect_command_failures as usize);
     let diagnostics = cleanup_authority_diagnostics(&policy, &store, cfg.scan_interval)?;
     scan_errors.extend(diagnostics_scan_errors(&diagnostics));
     normalize_scan_errors(&mut scan_errors);
@@ -2277,6 +2294,7 @@ fn project_reviews(
     policy: &ScopePolicy,
     safety: &SafetyOptions,
     scan_interval: Duration,
+    protect_command: &[String],
     source: &str,
 ) -> Result<ReviewBatch> {
     let now = SystemTime::now();
@@ -2307,7 +2325,7 @@ fn project_reviews(
     let discovery_blocks = store.blocked_worktree_discovery_paths()?;
     let activity = crate::activity::SysinfoProcessInspector.active_projects(&paths)?;
 
-    let reviews = observations
+    let mut reviews = observations
         .iter()
         .map(|observation| {
             let mut review = review_project_with_identity_provider(
@@ -2343,6 +2361,12 @@ fn project_reviews(
             Ok(review)
         })
         .collect::<Result<Vec<_>>>()?;
+    let protect_failures =
+        crate::protect_command::skip_claimed(reviews.iter_mut(), protect_command, safety);
+    for (path, reason) in &protect_failures {
+        store.record_error(&crate::protect_command::failure_record(path, reason, now))?;
+    }
+    warn_protect_command_failures(protect_failures.len());
     record_review_diagnostics(store, &reviews)?;
     store.record_review_status(now, source, &review_summary(&reviews))?;
     Ok(ReviewBatch {
@@ -2724,7 +2748,8 @@ impl DaemonCycleFactory for ConfigCycleFactory {
                 scan_interval: cfg.scan_interval,
                 target_quiet_period: cfg.target_quiet_period,
             },
-        ))
+        )
+        .with_protect_command(cfg.protect_command))
     }
 }
 
@@ -2938,6 +2963,16 @@ fn daemon_for_clean<'a>(
             target_quiet_period: cfg.target_quiet_period,
         },
     )
+    .with_protect_command(cfg.protect_command.clone())
+}
+
+/// One line however many projects failed; each is in `logs --errors-only`.
+fn warn_protect_command_failures(count: usize) {
+    if count > 0 {
+        eprintln!(
+            "warning: protect_command failed for {count} project(s), which were treated as claimed; see `car-go-clean logs --errors-only`"
+        );
+    }
 }
 
 fn scanner_for(cfg: &Config, policy: &ScopePolicy) -> Scanner {
