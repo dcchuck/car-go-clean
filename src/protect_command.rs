@@ -13,7 +13,7 @@ pub const PROTECT_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many runs a batch keeps in flight at once.
 const CONCURRENCY: usize = 8;
 
-/// What the command said about one project: exit 0 claims it, exit 1 releases
+/// What the command said about one project: exit 0 claims it, exit 10 releases
 /// it, and anything else is a failure, which callers treat as a claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtectVerdict {
@@ -35,7 +35,7 @@ pub fn skip_claimed<'r>(
     command: &[String],
     safety: &SafetyOptions,
 ) -> Vec<(PathBuf, String)> {
-    if !applies(safety) {
+    if command.is_empty() || !applies(safety) {
         return Vec::new();
     }
     let candidates: Vec<&mut ProjectReview> = reviews
@@ -131,7 +131,7 @@ fn poll(child: &mut Child, deadline: Instant) -> Option<ProtectVerdict> {
     let verdict = match child.try_wait() {
         Ok(Some(status)) => match status.code() {
             Some(0) => ProtectVerdict::Claimed,
-            Some(1) => ProtectVerdict::Released,
+            Some(10) => ProtectVerdict::Released,
             Some(code) => ProtectVerdict::Failed(format!("protect_command exited {code}")),
             None => ProtectVerdict::Failed("protect_command terminated by a signal".to_string()),
         },

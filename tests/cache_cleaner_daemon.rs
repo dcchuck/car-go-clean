@@ -7704,20 +7704,17 @@ struct ProtectFixture {
 /// One cleanable project and a protect_command hook running `hook_body`.
 #[cfg(unix)]
 fn protect_fixture(hook_body: &str) -> ProtectFixture {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     write_file(&project.join("Cargo.toml"), b"[package]\n");
     write_file(&project.join("target/debug/server"), &[0; 2048]);
     let hook = root.path().join("protect");
     write_file(&hook, format!("#!/bin/sh\n{hook_body}\n").as_bytes());
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let db = tempfile::tempdir().unwrap();
     let store = Store::open(db.path().join("state.db")).unwrap();
     store.migrate().unwrap();
     ProtectFixture {
-        command: vec![hook.to_string_lossy().into_owned()],
+        command: vec!["/bin/sh".into(), hook.to_string_lossy().into_owned()],
         root,
         project,
         _db: db,
@@ -7757,7 +7754,7 @@ fn protect_safety(include_active: bool) -> SafetyOptions {
 #[cfg(unix)]
 #[test]
 fn protect_command_claim_after_review_is_seen_at_the_final_pre_spawn_check() {
-    let fixture = protect_fixture("[ -e \"$(dirname \"$0\")/lease\" ] && exit 0\nexit 1");
+    let fixture = protect_fixture("[ -e \"$(dirname \"$0\")/lease\" ] && exit 0\nexit 10");
     let lease = fixture.root.path().join("lease");
     let runner = FakeRunner {
         delete_target: true,

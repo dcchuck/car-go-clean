@@ -651,6 +651,17 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                         }
                     },
                     |_, _| {
+                        // The veto may block for up to ten seconds. Refresh the
+                        // lease first, then check the filesystem and activity
+                        // again so Cargo never relies on a pre-hook identity.
+                        protect_command_failures += self.skip_protect_claimed(
+                            std::iter::once(&mut *review),
+                            &snapshot.protect_command,
+                            &safety,
+                        )?;
+                        if review.decision != CleanDecision::Cleanable {
+                            return Ok(false);
+                        }
                         // This is the last validation boundary before CommandRunner.
                         // The filesystem can still change after this returns, so it
                         // narrows but cannot eliminate the residual TOCTOU window.
@@ -671,13 +682,6 @@ impl<'a, R: CommandRunner> Daemon<'a, R> {
                             )?,
                             None => CleanDecision::Skipped(SkipReason::OutOfScope),
                         };
-                        // Ask protect_command again, uncached, for a claim made
-                        // since the batch above.
-                        protect_command_failures += self.skip_protect_claimed(
-                            std::iter::once(&mut *review),
-                            &snapshot.protect_command,
-                            &safety,
-                        )?;
                         Ok(review.decision == CleanDecision::Cleanable)
                     },
                 ) {
