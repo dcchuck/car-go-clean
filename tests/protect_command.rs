@@ -4,15 +4,18 @@ use car_go_clean::protect_command::{
     protect_command_verdicts, ProtectVerdict, PROTECT_COMMAND_TIMEOUT,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn script(dir: &Path, body: &str) -> Vec<String> {
-    let path = dir.join("protect");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    vec![path.to_string_lossy().into_owned()]
+    // Execute an existing binary. Executing a just-written script can
+    // race other tests forking with its writer open (ETXTBSY on Linux).
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        body.into(),
+        dir.join("protect").to_string_lossy().into_owned(),
+    ]
 }
 
 fn verdict(command: &[String], project: &str) -> ProtectVerdict {
@@ -28,11 +31,11 @@ fn projects(count: usize) -> Vec<PathBuf> {
 }
 
 #[test]
-fn exit_zero_claims_and_exit_one_releases() {
+fn exit_zero_claims_and_exit_ten_releases() {
     let dir = tempfile::tempdir().unwrap();
     let command = script(
         dir.path(),
-        r#"case "$1" in */keep) exit 0 ;; *) exit 1 ;; esac"#,
+        r#"case "$1" in */keep) exit 0 ;; *) exit 10 ;; esac"#,
     );
 
     assert_eq!(verdict(&command, "/work/keep"), ProtectVerdict::Claimed);
@@ -44,7 +47,7 @@ fn configured_arguments_come_before_the_project_path() {
     let dir = tempfile::tempdir().unwrap();
     let mut command = script(
         dir.path(),
-        r#"[ "$1" = check ] && [ "$2" = /work/keep ] && exit 0; exit 1"#,
+        r#"[ "$1" = check ] && [ "$2" = /work/keep ] && exit 0; exit 10"#,
     );
     command.push("check".into());
 
@@ -55,6 +58,10 @@ fn configured_arguments_come_before_the_project_path() {
 fn failures_fail_closed() {
     let dir = tempfile::tempdir().unwrap();
 
+    assert_eq!(
+        verdict(&script(dir.path(), "set -e\nfalse"), "/work/any"),
+        ProtectVerdict::Failed("protect_command exited 1".into())
+    );
     assert_eq!(
         verdict(&script(dir.path(), "exit 3"), "/work/any"),
         ProtectVerdict::Failed("protect_command exited 3".into())
@@ -83,22 +90,16 @@ fn each_run_has_its_own_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let command = script(
         dir.path(),
-        r#"case "$1" in /work/0) exec sleep 30 ;; *) exit 1 ;; esac"#,
+        r#"case "$1" in /work/[0-7]) exec sleep 30 ;; *) exit 10 ;; esac"#,
     );
 
-    let started = Instant::now();
-    let verdicts = protect_command_verdicts(&command, &projects(20), Duration::from_millis(300));
+    // Fill every slot. The second wave must still get its own deadline.
+    let verdicts = protect_command_verdicts(&command, &projects(20), Duration::from_secs(2));
 
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(
-        verdicts[0],
-        ProtectVerdict::Failed("protect_command timed out".into())
-    );
-    assert!(verdicts[1..]
+    assert!(verdicts[..8].iter().all(|verdict|
+        matches!(verdict, ProtectVerdict::Failed(reason) if reason == "protect_command timed out")
+    ), "{verdicts:?}");
+    assert!(verdicts[8..]
         .iter()
         .all(|verdict| *verdict == ProtectVerdict::Released));
 }
@@ -106,17 +107,18 @@ fn each_run_has_its_own_timeout() {
 #[test]
 fn runs_overlap_instead_of_queueing() {
     let dir = tempfile::tempdir().unwrap();
-    let command = script(dir.path(), "sleep 0.3; exit 1");
-
-    let started = Instant::now();
-    let verdicts = protect_command_verdicts(&command, &projects(16), PROTECT_COMMAND_TIMEOUT);
-
-    // One at a time this is 16 x 300ms; eight at a time, about 600ms.
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
+    // The first command can finish only if a second one starts.
+    let command = script(
+        dir.path(),
+        r#"ready="$(dirname "$0")/ready"
+if [ "$1" = /work/0 ]; then
+    while [ ! -f "$ready" ]; do sleep 0.05; done
+else
+    touch "$ready"
+fi
+exit 10"#,
     );
+    let verdicts = protect_command_verdicts(&command, &projects(2), PROTECT_COMMAND_TIMEOUT);
     assert!(verdicts
         .iter()
         .all(|verdict| *verdict == ProtectVerdict::Released));
@@ -131,7 +133,7 @@ fn a_timeout_kills_what_the_command_started() {
         &format!("sleep 30 &\necho $! > '{}'\nwait", pid_file.display()),
     );
 
-    let verdicts = protect_command_verdicts(&command, &projects(1), Duration::from_millis(300));
+    let verdicts = protect_command_verdicts(&command, &projects(1), Duration::from_secs(2));
 
     assert_eq!(
         verdicts,

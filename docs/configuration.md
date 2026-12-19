@@ -26,7 +26,7 @@ scan_interval = "24h"
 target_quiet_period = "2h"
 log_level = "info"
 # Off when empty or absent; `config` omits it when off.
-# protect_command = ["~/.local/bin/disk-lease", "check"]
+# protect_command = ["~/.local/bin/check-lease", "check"]
 ```
 
 - `scan_dirs` defaults to `[$HOME]`; `project_dirs` defaults to an empty list.
@@ -102,7 +102,7 @@ blocks that cycle.
 manager that knows which worktrees an agent is still using:
 
 ```toml
-protect_command = ["~/.local/bin/disk-lease", "check"]
+protect_command = ["~/.local/bin/check-lease", "check"]
 ```
 
 The first element is the program and must be an absolute path after `~` and
@@ -111,24 +111,26 @@ shell. car-go-clean asks it only about projects every other gate left
 cleanable, with the project path appended as the last argument:
 
 - exit `0` claims the project: it is skipped as `active_process`;
-- exit `1` releases it;
+- exit `10` explicitly releases it;
 - any other exit code, a signal, a failure to start, or running longer than 10
   seconds also claims the project, so a broken command fails closed. Each such
   failure is recorded as a `protect_command` error (see `logs --errors-only`),
   and the command that hit it prints a one-line warning with the count (the
   service logs it as a warning).
 
-**Exit `1` is the only answer that allows cleanup, and it is also the usual exit
-code of a crash** (an uncaught exception, a failing command under `set -e`). A
-wrapper script must exit with another code when it cannot answer.
+**Only exit `10` allows cleanup.** Exit `1` can signal a script failure or
+an uncaught exception, so it protects the project and logs an error.
+If your lease tool uses `1` for an unclaimed project, update it to return
+`10` only when it has confirmed there is no lease. A wrapper that blindly
+maps every `1` to `10` would also turn failures into permission to clean.
 
 Every command that reviews or cleans (`projects`, `status --refresh`,
 `run --dry-run`, `run`, `run --review` and the service) asks once for all its
-candidates, up to 8 runs at a time, and skips the projects claimed. `run`,
-`run --review` and the service then ask again, uncached, for each project just
-before running Cargo, so a project released then is asked twice and a claim
-made after review is still honored. A claim made between that last answer and
-Cargo starting is missed, as is a process that starts in that window.
+candidates, up to 8 runs at a time, and skips the projects claimed. For
+each remaining target, `run`, `run --review` and the service ask again
+without caching the result. After the command releases a project, the final
+safety checks revalidate its identity, target and activity before starting
+Cargo. A new claim made after that last answer can still be missed.
 `--include-active` and `--force` ignore
 claims as they ignore process activity, so with either flag the command does
 not run. A timed-out run is killed together with anything it started. The
@@ -304,7 +306,7 @@ change the authority outcome.
 
 Machine-readable commands use format version 1. A command that has no stream
 events writes one JSON envelope. Cleanup writes newline-delimited JSON:
-one `target` event before each actual Cargo invocation, followed by the
+one `target` event when each Cargo process starts, followed by the
 terminal envelope. Its `outcome` contains the stable code, kind, and reason
 list; the envelope also carries policy hash, generation, review ID, scan
 errors, and command-specific data.

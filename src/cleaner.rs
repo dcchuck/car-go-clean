@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MAX_STDERR_EXCERPT: usize = 4096;
@@ -52,7 +52,25 @@ pub struct RealRunner;
 
 impl CommandRunner for RealRunner {
     fn run(&self, _dir: &Path, cmd: &mut Command) -> Result<CleanOutcome> {
-        let output = cmd.output().context("run cargo clean")?;
+        Self::run_reporting_spawn(cmd, || {})
+    }
+}
+
+impl RealRunner {
+    /// Keep potentially blocking progress output outside the interval
+    /// between final validation and Cargo opening the project.
+    pub(crate) fn run_reporting_spawn(
+        cmd: &mut Command,
+        on_spawn: impl FnOnce(),
+    ) -> Result<CleanOutcome> {
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("run cargo clean")?;
+        on_spawn();
+        let output = child.wait_with_output().context("wait for cargo clean")?;
         let exit_code = output
             .status
             .code()

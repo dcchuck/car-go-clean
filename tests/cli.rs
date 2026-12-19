@@ -5334,9 +5334,12 @@ fn protect_command_fixture(
 ) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let (config, state, home, path) = review_fixture(work, project_names);
     let guard = work.path().join("guard");
-    write_executable(&guard, &format!("#!/bin/sh\n{hook_body}\n"));
+    fs::write(&guard, hook_body).unwrap();
     let mut contents = fs::read_to_string(&config).unwrap();
-    contents.push_str(&format!("protect_command = [\"{}\"]\n", guard.display()));
+    contents.push_str(&format!(
+        "protect_command = [\"/bin/sh\", \"{}\"]\n",
+        guard.display()
+    ));
     fs::write(&config, contents).unwrap();
     write_executable(&work.path().join("bin/cargo"), "#!/bin/sh\nrm -rf target\n");
     std::thread::sleep(Duration::from_millis(10));
@@ -5372,7 +5375,7 @@ fn protect_command_keeps_claimed_projects_out_of_review_and_cleanup() {
         &work,
         &["keep", "free"],
         &format!(
-            "echo \"$1\" >> '{}'\ncase \"$1\" in */keep) exit 0 ;; *) exit 1 ;; esac",
+            "echo \"$1\" >> '{}'\ncase \"$1\" in */keep) exit 0 ;; *) exit 10 ;; esac",
             asked.display()
         ),
     );
@@ -5489,7 +5492,7 @@ fn a_lease_taken_after_the_dry_run_keeps_a_reviewed_run_off_the_project() {
         &work,
         &["keep", "free"],
         &format!(
-            "case \"$1\" in */keep) [ -e '{}' ] && exit 0 ;; esac\nexit 1",
+            "case \"$1\" in */keep) [ -e '{}' ] && exit 0 ;; esac\nexit 10",
             lease.display()
         ),
     );
@@ -5522,4 +5525,93 @@ fn a_lease_taken_after_the_dry_run_keeps_a_reviewed_run_off_the_project() {
         &stdout,
     )
     .success();
+}
+
+#[cfg(unix)]
+#[test]
+fn final_hook_veto_failure_or_target_replacement_skips_without_a_target_event() {
+    for (name, action) in [
+        ("claim", "exit 0"),
+        ("crash", "set -e\nfalse"),
+        (
+            "replacement",
+            r#"set -e
+mv "$1/target" "$1/original"
+mkdir "$1/target"
+echo replacement > "$1/target/blob.bin"
+exit 10"#,
+        ),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        // Release at preview and batch review. Change only the final answer.
+        let hook = format!(
+            r#"
+echo asked >> "$0.calls"
+if [ "$(wc -l < "$0.calls")" -lt 3 ]; then exit 10; fi
+{action}"#
+        );
+        let (config, state, home, path) = protect_command_fixture(&work, &["keep"], &hook);
+        let (review_id, plan) = create_review_plan(&config, &state, &home, &path);
+        assert!(plan.contains("Cleanable projects: 1"), "{plan}");
+        let output = car_go_clean(
+            &config,
+            &state,
+            &home,
+            &path,
+            &["run", "--review", &review_id.to_string(), "--json"],
+        )
+        .output()
+        .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{name}: {stdout} {stderr}");
+        assert_eq!(
+            fs::read_to_string(work.path().join("guard.calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        assert_eq!(json_lines(stdout.as_bytes()).len(), 1, "{name}: {stdout}");
+        let report = terminal_report(stdout.as_bytes(), "run");
+        assert_eq!(report["data"]["cleaned"], 0);
+        assert_eq!(report["data"]["skipped"], 1);
+        assert_eq!(report["data"]["errors"], 0);
+        assert_eq!(
+            stderr.contains("protect_command failed"),
+            name == "crash",
+            "{stderr}"
+        );
+        let project = work.path().join("root/keep");
+        assert!(project.join("target/blob.bin").exists());
+        if name == "replacement" {
+            assert!(project.join("original/blob.bin").exists());
+            assert_eq!(
+                fs::read_to_string(project.join("target/blob.bin")).unwrap(),
+                "replacement\n"
+            );
+        }
+        validate_upgrade_review_output(review_id, 0, &stdout).success();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dynamic_run_does_not_announce_a_late_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let (config, state, home, path) = protect_command_fixture(
+        &work,
+        &["keep"],
+        r#"
+if [ -e "$0.called" ]; then exit 0; fi
+touch "$0.called"
+exit 10"#,
+    );
+    car_go_clean(&config, &state, &home, &path, &["run"])
+        .assert()
+        .success()
+        .stdout(contains("Cleaning ").not())
+        .stdout(contains("Run complete: cleaned=0"));
+    assert!(work.path().join("guard.called").exists());
+    assert!(work.path().join("root/keep/target/blob.bin").exists());
 }
