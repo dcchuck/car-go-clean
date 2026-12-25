@@ -1233,7 +1233,10 @@ fn config_command_keeps_warning_off_round_trippable_stdout() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert!(warning.contains("`excludes` is deprecated and still supported"));
+    assert!(warning.contains("car-go-clean config migrate"));
+    assert!(!warning.contains("before v0.5"));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("override_excludes"));
     assert!(!stdout.lines().any(|line| line.starts_with("excludes =")));

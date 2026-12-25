@@ -204,9 +204,9 @@ scan_interval = "1d"
 - `extra_excludes` is the normal way to add discovery exclusions.
 - `override_excludes` is an advanced option that replaces editable discovery
   defaults; protected-storage cleanup gates remain independent.
-- The v0.4 binary still accepts legacy `excludes` with a warning. Run
-  `car-go-clean config migrate` before upgrading to v0.5, where the legacy key
-  is removed.
+- Version 0.5.0 still accepts legacy `excludes` with a deprecation warning.
+  Run `car-go-clean config migrate` to rename it to `override_excludes`
+  without changing which paths are excluded. No removal date is scheduled.
 - `protect_command` lets another tool, such as an agent session's lease
   registry, veto cleanup of projects it still needs; see [External protection
   command](docs/configuration.md#external-protection-command).

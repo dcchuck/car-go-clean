@@ -394,9 +394,8 @@ Use `--method shell` consistently in both phases only when the visible old
 binary is shell-owned; use `homebrew` only when the visible old binary resolves
 to the installed formula. Cross-method migration is deliberately outside this
 helper and requires an explicit uninstall followed by a fresh install. Confirm
-the helper warns on v0.4's still-supported legacy `excludes` key and points to
-`car-go-clean config migrate`; v0.5 removes that
-key.
+the helper warns on the legacy `excludes` key and points to
+`car-go-clean config migrate`. Version 0.5.0 still accepts that key.
 
 Finally run the [fresh-install validation](fresh-install-validation.md) in a
 disposable macOS or Linux environment. It must prove that binary installation
