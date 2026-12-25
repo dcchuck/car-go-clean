@@ -341,7 +341,7 @@ fn documented_commands_hardcoded_semantics() {
     let target = project.join("target");
     let config = work.path().join("config.toml");
     let state = work.path().join("state");
-    let bin = work.path().join("bin");
+    let bin = home.join(".cargo/bin");
     let cargo_calls = work.path().join("cargo-calls");
     let service_state = work.path().join("service-state");
     fs::create_dir_all(&home).unwrap();

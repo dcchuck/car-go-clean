@@ -178,8 +178,9 @@ fn review_fixture(
     )
     .unwrap();
     let state = work.path().join("state");
-    let home = work.path().join("missing-home");
-    let bin = work.path().join("bin");
+    let home = work.path().join("home");
+    // The resolver checks $HOME/.cargo/bin before host installs and PATH.
+    let bin = home.join(".cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let mut path = bin.clone().into_os_string();
     path.push(":");
@@ -517,7 +518,7 @@ fn exit_code_two_after_cleaning_with_incomplete_scan() {
         ),
     )
     .unwrap();
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
     fs::write(&cargo, "#!/bin/sh\nrm -rf target\n").unwrap();
@@ -532,7 +533,7 @@ fn exit_code_two_after_cleaning_with_incomplete_scan() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(work.path().join("state"))
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .code(2)
@@ -560,7 +561,7 @@ fn exit_code_one_for_cargo_failure() {
         ),
     )
     .unwrap();
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
     fs::write(&cargo, "#!/bin/sh\nprintf failed >&2\nexit 7\n").unwrap();
@@ -575,7 +576,7 @@ fn exit_code_one_for_cargo_failure() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(work.path().join("state"))
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .code(1)
@@ -608,7 +609,7 @@ fn exit_code_one_outranks_incomplete_scan() {
         ),
     )
     .unwrap();
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
     fs::write(&cargo, "#!/bin/sh\nexit 7\n").unwrap();
@@ -623,7 +624,7 @@ fn exit_code_one_outranks_incomplete_scan() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(work.path().join("state"))
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .code(1)
@@ -700,7 +701,7 @@ fn exit_code_one_for_config_and_lock_failures() {
     use std::os::unix::fs::PermissionsExt;
 
     let work = tempfile::tempdir().unwrap();
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let marker = work.path().join("cargo-ran");
     let cargo = bin.join("cargo");
@@ -716,7 +717,7 @@ fn exit_code_one_for_config_and_lock_failures() {
         .unwrap()
         .args(["scan", "--config"])
         .arg(&invalid)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .code(1);
@@ -743,7 +744,7 @@ fn exit_code_one_for_config_and_lock_failures() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .code(1);
@@ -1180,7 +1181,7 @@ fn run_no_scan_prunes_physically_excluded_cached_alias_before_review() {
     store.upsert_project(&alias, SystemTime::now()).unwrap();
     drop(store);
 
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -1200,6 +1201,7 @@ fn run_no_scan_prunes_physically_excluded_cached_alias_before_review() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .code(2)
@@ -1549,7 +1551,7 @@ fn persisted_incomplete_origin_keeps_all_review_paths_incomplete_after_diagnosti
         )
         .unwrap();
 
-    let bin_dir = work.path().join("bin");
+    let bin_dir = home.join(".cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let cargo_marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -1653,7 +1655,7 @@ fn run_scans_fresh_state_before_real_cleanup() {
     use std::os::unix::fs::PermissionsExt;
 
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -1689,7 +1691,7 @@ fn run_scans_fresh_state_before_real_cleanup() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .success()
@@ -1739,7 +1741,7 @@ fn run_aborts_before_cargo_when_scan_persistence_fails() {
         )
         .unwrap();
 
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -1762,6 +1764,7 @@ fn run_aborts_before_cargo_when_scan_persistence_fails() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .failure()
@@ -1812,7 +1815,7 @@ fn run_rolls_back_atomic_scan_when_project_upsert_fails() {
         )
         .unwrap();
 
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -1835,6 +1838,7 @@ fn run_rolls_back_atomic_scan_when_project_upsert_fails() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", path)
         .assert()
         .failure()
@@ -2230,7 +2234,7 @@ fn json_failure_after_parsing_keeps_stdout_parseable() {
 #[test]
 fn scan_run_stats_work_with_fake_cargo() {
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -2275,7 +2279,7 @@ fn scan_run_stats_work_with_fake_cargo() {
             .args(["--state-dir"])
             .arg(&state)
             .env("PATH", &path)
-            .env("HOME", work.path().join("missing-home"))
+            .env("HOME", work.path().join("home"))
             .assert()
             .success();
     }
@@ -2296,7 +2300,7 @@ fn scan_run_stats_work_with_fake_cargo() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .assert()
         .success()
         .stdout(contains("Source: run (pre-clean snapshot)"));
@@ -2308,7 +2312,7 @@ fn cargo_failure_is_audited_without_recovery_accounting() {
     use std::os::unix::fs::PermissionsExt;
 
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -2346,7 +2350,7 @@ fn cargo_failure_is_audited_without_recovery_accounting() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .failure()
@@ -2403,7 +2407,7 @@ fn post_cargo_measurement_failure_exits_one_without_losing_the_audit_event() {
     use std::os::unix::fs::PermissionsExt;
 
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -2440,7 +2444,7 @@ fn post_cargo_measurement_failure_exits_one_without_losing_the_audit_event() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
-        .env("HOME", work.path().join("missing-home"))
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .output()
         .unwrap();
@@ -2495,7 +2499,7 @@ fn combined_cargo_and_measurement_failures_retain_both_reasons() {
     )
     .unwrap();
     let state = work.path().join("state");
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     write_executable(
         &bin.join("cargo"),
@@ -2578,7 +2582,7 @@ fn command_execution_failure_uses_cleanup_failed_not_cargo_failed() {
     )
     .unwrap();
     let state = work.path().join("state");
-    let bin = work.path().join("bin");
+    let bin = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     write_executable(
         &bin.join("cargo"),
@@ -2614,7 +2618,7 @@ fn command_execution_failure_uses_cleanup_failed_not_cargo_failed() {
 #[test]
 fn run_dry_run_reports_without_invoking_cargo_clean() {
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake_cargo = bin_dir.join("cargo");
     fs::write(
@@ -2670,6 +2674,7 @@ fn run_dry_run_reports_without_invoking_cargo_clean() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .success()
@@ -2882,7 +2887,7 @@ fn cli_run_blocks_canonical_child_for_broken_alias_in_active_provenance() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     let work = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -2949,6 +2954,7 @@ fn cli_run_blocks_canonical_child_for_broken_alias_in_active_provenance() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .code(2)
@@ -2976,7 +2982,7 @@ fn cli_run_blocks_canonical_child_for_retargeted_alias_in_active_provenance() {
 
     let work = tempfile::tempdir().unwrap();
     let unrelated_root = tempfile::tempdir().unwrap();
-    let bin_dir = work.path().join("bin");
+    let bin_dir = work.path().join("home/.cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work.path().join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -3061,6 +3067,7 @@ fn cli_run_blocks_canonical_child_for_retargeted_alias_in_active_provenance() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", work.path().join("home"))
         .env("PATH", &path)
         .assert()
         .code(2)
@@ -3158,7 +3165,7 @@ fn cli_blocks_v4_primary_alias_associations_after_fresh_canonical_failure() {
             ),
         )
         .unwrap();
-        let bin_dir = work.path().join("bin");
+        let bin_dir = work.path().join("home/.cargo/bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let marker = work.path().join("cargo-ran");
         let fake_cargo = bin_dir.join("cargo");
@@ -3192,6 +3199,7 @@ fn cli_blocks_v4_primary_alias_associations_after_fresh_canonical_failure() {
             .arg(&config)
             .args(["--state-dir"])
             .arg(&state)
+            .env("HOME", work.path().join("home"))
             .env("PATH", &path)
             .assert()
             .code(2)
@@ -3746,7 +3754,7 @@ fn run_json_stream_versions_target_events_and_ends_with_failed_report() {
     let (config, state, home, path) = review_fixture(&work, &["project"]);
     let (review_id, _) = create_review_plan(&config, &state, &home, &path);
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         "#!/bin/sh\nprintf cargo-failed >&2\nexit 7\n",
     );
 
@@ -3822,7 +3830,7 @@ fn cargo_failure_outranks_incomplete_scan_without_losing_either_reason() {
     .unwrap();
     let state = work.path().join("state");
     let home = work.path().join("home");
-    let bin = work.path().join("bin");
+    let bin = home.join(".cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     write_executable(
         &bin.join("cargo"),
@@ -4048,7 +4056,7 @@ fn reviewed_run_executes_only_persisted_cleanable_targets() {
 
     let marker = work.path().join("cargo-calls");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\nrm -rf \"$3\"\n",
             marker.display()
@@ -4108,7 +4116,7 @@ fn reviewed_run_preserves_persisted_managed_storage_opt_in() {
     )
     .unwrap();
     let state = work.path().join("state");
-    let bin = work.path().join("bin");
+    let bin = home.join(".cargo/bin");
     fs::create_dir_all(&bin).unwrap();
     let marker = work.path().join("cargo-ran");
     write_executable(
@@ -4167,7 +4175,7 @@ fn reviewed_run_removes_target_that_became_unsafe_without_invoking_cargo() {
     fs::write(project.join("target/replacement.bin"), vec![0; 4096]).unwrap();
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
 
@@ -4196,7 +4204,7 @@ fn superseded_generation_rejects_entire_review_without_cargo() {
     let (review_id, _) = create_review_plan(&config, &state, &home, &path);
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
 
@@ -4243,7 +4251,7 @@ fn policy_change_rejects_old_no_scan_and_review_authority() {
     .unwrap();
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
 
@@ -4302,7 +4310,7 @@ fn policy_a_b_a_prunes_an_untouched_a1_plan_without_cargo() {
     .unwrap();
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
 
@@ -4408,7 +4416,7 @@ fn policy_mismatched_review_exits_one_without_cargo() {
     .unwrap();
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
 
@@ -4435,7 +4443,7 @@ fn reviewed_run_fails_cleanly_while_daemon_holds_lock() {
     let (review_id, _) = create_review_plan(&config, &state, &home, &path);
     let marker = work.path().join("cargo-ran");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
     let lock = std::fs::OpenOptions::new()
@@ -4690,7 +4698,7 @@ fn reviewed_run_continues_after_cargo_failure_and_prints_each_attempt() {
     let (review_id, _) = create_review_plan(&config, &state, &home, &path);
     let marker = work.path().join("cargo-calls");
     write_executable(
-        &work.path().join("bin/cargo"),
+        &home.join(".cargo/bin/cargo"),
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\ncase \"$PWD\" in\n  */fails) printf failed >&2; exit 7 ;;\n  *) rm -rf \"$3\"; exit 0 ;;\nesac\n",
             marker.display()
@@ -4808,7 +4816,7 @@ fn cli_physically_classifies_frozen_trusted_and_untrusted_primary_rows() {
             symlink(&canonical_replacement, &frozen_primary).unwrap();
         }
 
-        let bin_dir = work_path.join("bin");
+        let bin_dir = work_path.join(".cargo/bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let marker = work_path.join("cargo-ran");
         let fake_cargo = bin_dir.join("cargo");
@@ -4849,6 +4857,7 @@ fn cli_physically_classifies_frozen_trusted_and_untrusted_primary_rows() {
             .arg(&config)
             .args(["--state-dir"])
             .arg(&state)
+            .env("HOME", &work_path)
             .env("PATH", &path)
             .assert()
             .success()
@@ -4918,7 +4927,7 @@ fn cli_reused_v4_untrusted_primary_does_not_release_historical_child() {
         .unwrap();
     drop(store);
 
-    let bin_dir = work_path.join("bin");
+    let bin_dir = work_path.join(".cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work_path.join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -4959,6 +4968,7 @@ fn cli_reused_v4_untrusted_primary_does_not_release_historical_child() {
         .arg(&config)
         .args(["--state-dir"])
         .arg(&state)
+        .env("HOME", &work_path)
         .env("PATH", &path)
         .assert()
         .code(2)
@@ -5025,7 +5035,7 @@ fn cli_successful_discovery_resolves_only_its_effective_scan_error() {
     drop(store);
     std::thread::sleep(Duration::from_millis(10));
 
-    let bin_dir = work_path.join("bin");
+    let bin_dir = work_path.join(".cargo/bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let marker = work_path.join("cargo-ran");
     let fake_cargo = bin_dir.join("cargo");
@@ -5344,7 +5354,7 @@ fn protect_command_fixture(
         guard.display()
     ));
     fs::write(&config, contents).unwrap();
-    write_executable(&work.path().join("bin/cargo"), "#!/bin/sh\nrm -rf target\n");
+    write_executable(&home.join(".cargo/bin/cargo"), "#!/bin/sh\nrm -rf target\n");
     std::thread::sleep(Duration::from_millis(10));
     (config, state, home, path)
 }
