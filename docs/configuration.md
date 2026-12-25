@@ -149,11 +149,11 @@ What the command can rely on:
 
 ## Legacy key and migration
 
-In v0.4, legacy `excludes` still loads with a deprecation warning. It has the
-advanced replacement semantics of `override_excludes`; setting both keys is a
-configuration error. The legacy key is removed in v0.5.
+Version 0.5.0 still accepts `excludes` with a deprecation warning. Like
+`override_excludes`, it replaces the editable defaults. Setting both keys
+is a configuration error. No removal date is scheduled.
 
-Migrate a file before upgrading:
+You can migrate before or after upgrading.
 
 ```sh
 car-go-clean config migrate

@@ -95,9 +95,9 @@ and cleanup history.
 
 ## Configuration migration
 
-The legacy `excludes` key still loads in v0.4 with a deprecation warning and
-the advanced replacement semantics of `override_excludes`. It is removed in
-v0.5. There is no date-based promise; migrate before that version:
+The legacy `excludes` key still loads in v0.4 and v0.5.0 with a deprecation
+warning. It has the same replacement semantics as `override_excludes`.
+No removal date is scheduled. You can migrate at any time.
 
 ```sh
 car-go-clean config migrate

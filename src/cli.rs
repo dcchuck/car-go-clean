@@ -2851,7 +2851,7 @@ fn load_config_with_source(config_path: Option<PathBuf>) -> Result<(Config, Path
     cfg.validate()?;
     if cfg.warnings().contains(&ConfigWarning::LegacyExcludes) {
         eprintln!(
-            "warning: `excludes` is deprecated in v0.4; run `car-go-clean config migrate` to rename it to `override_excludes` before v0.5"
+            "warning: `excludes` is deprecated and still supported. Run `car-go-clean config migrate` to rename it to `override_excludes`."
         );
     }
     Ok((cfg, path))
